@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>QuantForge · 量化研究工作台</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="engine.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong><span class="brand-divider"></span><span>量化研究工作台</span></div>
+    <span class="mode"><span></span>本地回测</span>
+  </header>
+  <main>
+    <div class="page-heading">
+      <div><h1>策略回测</h1><p>用日线行情测试策略，比较收益、回撤和成交成本。</p></div>
+      <button type="button" id="export-report" class="button secondary" disabled>下载报告 <span aria-hidden="true">↓</span></button>
+    </div>
+
+    <div class="workspace">
+      <section class="panel controls" aria-labelledby="controls-title">
+        <h2 id="controls-title">回测设置</h2>
+        <form id="settings">
+          <fieldset>
+            <legend>行情数据</legend>
+            <div class="dataset">
+              <strong id="data-name">合成示例行情</strong>
+              <small id="data-meta"></small>
+              <small id="data-range"></small>
+            </div>
+            <div class="data-actions">
+              <label class="button secondary upload"><input id="csv-file" type="file" accept=".csv,text/csv">导入 CSV</label>
+              <button type="button" class="text-button" id="reset-data" hidden>恢复示例</button>
+            </div>
+            <details class="method"><summary>CSV 字段</summary><code>date,open,high,low,close</code><br>日期格式 YYYY-MM-DD，UTF-8 编码。</details>
+            <div class="grid settings-row">
+              <label>开始日期<input type="date" id="start" required></label>
+              <label>结束日期<input type="date" id="end" required></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>策略</legend>
+            <label class="sr-only" for="strategy">策略类型</label>
+            <select id="strategy">
+              <option value="sma">双均线趋势</option>
+              <option value="breakout">通道突破</option>
+              <option value="hold">买入持有</option>
+            </select>
+            <p id="strategy-description" class="hint"></p>
+            <div class="grid" id="period-settings">
+              <label><span id="fast-label">快线周期</span><input type="number" id="fast" min="1" max="500" step="1" required></label>
+              <label><span id="slow-label">慢线周期</span><input type="number" id="slow" min="1" max="500" step="1" required></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>资金与成交</legend>
+            <div class="grid">
+              <label>初始资金<input id="capital" type="number" value="100000" min="1" max="1000000000000" step="any" required></label>
+              <label>入场仓位（%）<input id="exposure" type="number" value="100" min="0.0001" max="100" step="any" required></label>
+              <label>手续费（bp）<input id="fee" type="number" value="5" min="0" max="1000" step="any" required></label>
+              <label>单边滑点（bp）<input id="slippage" type="number" value="3" min="0" max="1000" step="any" required></label>
+              <label>每手单位数<input id="lot" type="number" value="1" min="1" max="1000000" step="1" required></label>
+              <label>年化交易日<input id="periods" type="number" value="252" min="1" max="366" step="1" required></label>
+            </div>
+          </fieldset>
+          <button type="submit" class="button primary">运行回测 <span aria-hidden="true">→</span></button>
+          <p id="status" class="status" role="status"></p>
+        </form>
+      </section>
+
+      <div class="results">
+        <section class="metrics" aria-label="回测指标">
+          <div class="panel metric"><span>累计收益</span><strong id="total-return">—</strong><small id="baseline-return">—</small></div>
+          <div class="panel metric"><span>年化收益</span><strong id="annual-return">—</strong><small id="annual-periods">—</small></div>
+          <div class="panel metric"><span>最大回撤</span><strong id="max-drawdown">—</strong><small>按收盘权益计算</small></div>
+          <div class="panel metric"><span>夏普比率</span><strong id="sharpe">—</strong><small>无风险利率按 0 计算</small></div>
+        </section>
+        <section class="panel chart-panel" aria-labelledby="chart-title">
+          <div class="panel-heading">
+            <div><h2 id="chart-title">策略表现</h2><p id="run-info"></p></div>
+            <div class="chart-switch" role="group" aria-label="图表类型">
+              <button type="button" data-chart="equity" aria-pressed="true">净值</button>
+              <button type="button" data-chart="drawdown" aria-pressed="false">回撤</button>
+            </div>
+          </div>
+          <div class="legend" id="chart-values" aria-hidden="true"></div>
+          <canvas id="chart" tabindex="0" aria-label="策略表现图。使用左右方向键查看每日数据。"></canvas>
+          <p id="chart-reading" class="sr-only" role="status"></p>
+        </section>
+        <section class="panel trades" aria-labelledby="trades-title">
+          <div class="panel-heading">
+            <div><h2 id="trades-title">成交明细</h2><p id="trade-summary"></p></div>
+            <button class="button secondary" type="button" id="export-trades" disabled>下载 CSV <span aria-hidden="true">↓</span></button>
+          </div>
+          <div class="table-wrapper">
+            <table>
+              <thead><tr><th>成交日</th><th>信号日</th><th>方向</th><th>价格</th><th>数量</th><th>手续费</th></tr></thead>
+              <tbody id="trade-rows"></tbody>
+            </table>
+          </div>
+          <div id="pagination" class="pagination" hidden>
+            <button type="button" class="button secondary" id="prev-page">上一页</button>
+            <span id="page-index"></span>
+            <button type="button" class="button secondary" id="next-page">下一页</button>
+          </div>
+        </section>
+        <details class="panel assumptions"><summary>回测口径</summary>
+          <p>趋势和突破策略在收盘生成信号，下一条行情的开盘成交。买入持有和基准在区间首日开盘建仓。手续费、滑点、仓位和每手单位数对策略与基准同样适用。单边滑点 3 bp 时，开盘价 100 的模拟买入价为 100.03，模拟卖出价为 99.97，手续费另计。</p>
+          <p>入场仓位按当时现金预算计算。每日按收盘价估值，期末持仓继续计入权益。回撤高点从初始资金开始。收益、费用和权益使用行情的计价单位。</p>
+        </details>
+      </div>
+    </div>
+  </main>
+  <footer class="site-footer">QuantForge by 张家乐</footer>
+</body>
+</html>
