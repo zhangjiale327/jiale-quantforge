@@ -3,12 +3,14 @@
 const byId = id => document.getElementById(id);
 const localNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const integer = new Intl.NumberFormat('zh-CN');
+const quantityFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 });
 const priceFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 7 });
 const percent = value => value === null ? '—' : `${(value * 100).toFixed(2)}%`;
 const strategyPresets = QuantEngine.STRATEGIES;
 const canvas = byId('chart');
 const ctx = canvas.getContext('2d');
 const pageSize = 6;
+const day = 86400000;
 const colors = { grid: '#2b312e', text: '#a1aca5', equity: '#c8f472', benchmark: '#91aaa1', drawdown: '#ff9292' };
 
 let bars;
@@ -19,24 +21,88 @@ let selectedPoint = null;
 let tradePage = 0;
 let plot;
 let uploadRequest = 0;
+let binanceRequest;
+let localMarketSettings;
 
 function status(message, error = false) {
   byId('status').textContent = message;
   byId('status').classList.toggle('error', error);
 }
 
-function setDataset(data, name, synthetic) {
+function setDataset(data, name, synthetic, market) {
   bars = data;
-  dataset = { name, synthetic, rows: bars.length, start: bars[0].date, end: bars[bars.length - 1].date };
+  const start = market?.start ?? bars[0].date;
+  const end = bars[bars.length - 1].date;
+  dataset = { name, synthetic, rows: bars.length - (market?.warmup ?? 0), start, end };
+  let source = synthetic ? '可复现的合成数据' : '本地文件';
+  if (market) {
+    source = `币安现货 · UTC · ${market.quote} 计价`;
+    Object.assign(dataset, {
+      source: 'binance-spot', interval: '1d', timeZone: 'UTC', symbol: market.symbol,
+      baseAsset: market.base, quoteAsset: market.quote, warmupRows: market.warmup,
+      requestedStart: market.requestedStart, quantityStep: market.quantityStep
+    });
+    localMarketSettings ??= { lot: byId('lot').value, periods: byId('periods').value };
+    byId('lot').value = market.quantityStep;
+    byId('periods').value = 365;
+  } else if (localMarketSettings) {
+    byId('lot').value = localMarketSettings.lot;
+    byId('periods').value = localMarketSettings.periods;
+    localMarketSettings = undefined;
+  }
   byId('data-name').textContent = dataset.name;
-  byId('data-meta').textContent = `${integer.format(dataset.rows)} 条日线 · ${synthetic ? '可复现的合成数据' : '本地文件'}`;
-  byId('data-range').textContent = `${dataset.start} 至 ${dataset.end}`;
+  byId('data-meta').textContent = `${integer.format(dataset.rows)} 条日线 · ${source}`;
+  byId('data-range').textContent = `${start} 至 ${end}`;
   byId('reset-data').hidden = synthetic;
-  for (const [id, value] of [['start', dataset.start], ['end', dataset.end]]) {
+  for (const [id, value] of [['start', start], ['end', end]]) {
     const field = byId(id);
-    field.min = dataset.start;
-    field.max = dataset.end;
+    field.min = start;
+    field.max = end;
     field.value = value;
+  }
+}
+
+function binanceStatus(message, error = false) {
+  byId('binance-status').textContent = message;
+  byId('binance-status').classList.toggle('error', error);
+}
+
+function cancelBinanceRequest() {
+  binanceRequest?.abort();
+  binanceRequest = undefined;
+  byId('load-binance').disabled = false;
+  binanceStatus('');
+}
+
+async function loadBinance() {
+  const request = new AbortController();
+  const timer = setTimeout(() => request.abort(), 25000);
+  binanceRequest = request;
+  uploadRequest++;
+  byId('load-binance').disabled = true;
+  binanceStatus('正在获取币安日线…');
+
+  try {
+    const start = byId('binance-start').value;
+    const market = await BinanceMarket.load({
+      start, end: byId('binance-end').value, symbol: byId('binance-symbol').value, signal: request.signal
+    });
+    if (binanceRequest !== request) return;
+    setDataset(market.bars, `${market.base}/${market.quote}`, false, { ...market, requestedStart: start });
+    const message = market.start > start
+      ? `此交易对的可用数据从 ${market.start} 开始。`
+      : `已加载币安日线，含 ${market.warmup} 条预热行情。`;
+    binanceStatus(message);
+    runBacktest();
+  } catch (error) {
+    if (binanceRequest !== request) return;
+    binanceStatus(request.signal.aborted ? '获取币安行情超时，请重试。' : error.message, true);
+  } finally {
+    clearTimeout(timer);
+    if (binanceRequest === request) {
+      binanceRequest = undefined;
+      byId('load-binance').disabled = false;
+    }
   }
 }
 
@@ -78,14 +144,14 @@ function setMetric(id, value, formatter, colored = false) {
 }
 
 function renderResult() {
-  const { config, metrics, baseline, curve } = result;
+  const { config, metrics, baseline, curve, dataset: runDataset } = result;
   setMetric('total-return', metrics.totalReturn, percent, true);
   setMetric('annual-return', metrics.annualReturn, percent, true);
   setMetric('max-drawdown', metrics.maxDrawdown, percent, true);
   setMetric('sharpe', metrics.sharpe, value => value.toFixed(2));
   byId('baseline-return').textContent = `买入持有 ${percent(baseline.totalReturn)}`;
   byId('annual-periods').textContent = `每年 ${config.periods} 条交易日`;
-  byId('run-info').textContent = `${strategyPresets[config.strategy].label} · ${curve[0].date} 至 ${curve[curve.length - 1].date}`;
+  byId('run-info').textContent = `${runDataset.name} · ${strategyPresets[config.strategy].label} · ${curve[0].date} 至 ${curve[curve.length - 1].date}`;
   byId('trade-summary').textContent = `${integer.format(metrics.orders)} 笔成交 · 手续费 ${localNumber.format(metrics.fees)} · 期末权益 ${localNumber.format(metrics.finalEquity)}`;
   byId('export-report').disabled = false;
   byId('export-trades').disabled = false;
@@ -101,7 +167,7 @@ function renderTrades() {
   for (const trade of page) {
     const row = body.insertRow();
     const values = [trade.date, trade.signalDate || '—', trade.side === 'buy' ? '买入' : '卖出',
-      priceFormat.format(trade.price), integer.format(trade.units), priceFormat.format(trade.commission)];
+      priceFormat.format(trade.price), quantityFormat.format(trade.units), priceFormat.format(trade.commission)];
     for (const value of values) row.insertCell().textContent = value;
     row.cells[2].className = trade.side === 'buy' ? 'positive' : 'negative';
   }
@@ -266,12 +332,23 @@ byId('settings').addEventListener('submit', event => {
   runBacktest();
 });
 byId('settings').addEventListener('input', event => {
-  if (event.target.id !== 'csv-file') status('设置已修改，运行回测后更新结果。');
+  if (event.target.id.startsWith('binance-')) {
+    cancelBinanceRequest();
+  } else if (event.target.id !== 'csv-file') {
+    status('设置已修改，运行回测后更新结果。');
+  }
 });
 byId('strategy').addEventListener('change', updateStrategy);
+byId('load-binance').addEventListener('click', loadBinance);
+byId('binance-symbol').addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  if (!binanceRequest) loadBinance();
+});
 byId('csv-file').addEventListener('change', async event => {
   const file = event.target.files[0];
   if (!file) return;
+  cancelBinanceRequest();
   const request = ++uploadRequest;
   event.target.value = '';
   try {
@@ -286,6 +363,7 @@ byId('csv-file').addEventListener('change', async event => {
   }
 });
 byId('reset-data').addEventListener('click', () => {
+  cancelBinanceRequest();
   uploadRequest++;
   setDataset(QuantEngine.demoBars(), '合成示例行情', true);
   runBacktest();
@@ -337,6 +415,12 @@ canvas.addEventListener('keydown', event => {
   renderChart();
 });
 new ResizeObserver(renderChart).observe(canvas);
+
+const previousDay = BinanceMarket.lastClosedDay();
+byId('binance-start').value = new Date(Date.parse(previousDay) - 364 * day).toISOString().slice(0, 10);
+byId('binance-end').value = previousDay;
+byId('binance-start').max = previousDay;
+byId('binance-end').max = previousDay;
 
 setDataset(QuantEngine.demoBars(), '合成示例行情', true);
 updateStrategy();

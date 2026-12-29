@@ -2,7 +2,7 @@
 
 const QuantEngine = (() => {
   const DAY = 86400000;
-  const VERSION = '0.1.0';
+  const VERSION = '0.2.0';
   const MAX_ROWS = 30000;
   const STRATEGIES = {
     sma: {
@@ -143,7 +143,9 @@ const QuantEngine = (() => {
     if (!Number.isFinite(exposure) || exposure <= 0 || exposure > 100) {
       throw new Error('入场目标仓位须大于 0 且不超过 100%。');
     }
-    if (!Number.isInteger(lot) || lot < 1 || lot > 1000000) throw new Error('每手单位数须为 1 至 1,000,000 的整数。');
+    if (!Number.isFinite(lot) || lot < 1e-8 || lot > 1000000 || Number(lot.toFixed(8)) !== lot) {
+      throw new Error('下单数量步长须为 0.00000001 至 1,000,000，最多 8 位小数。');
+    }
     if (!Number.isInteger(periods) || periods < 1 || periods > 366) throw new Error('年化交易日须为 1 至 366 的整数。');
     if (strategy === 'hold') return;
     if (![fast, slow].every(period => Number.isInteger(period) && period >= 1 && period <= 500) || fast >= slow) {
@@ -181,15 +183,26 @@ const QuantEngine = (() => {
     const trades = [];
     const feeRate = fee / 10000;
     const slipRate = slippage / 10000;
+    const quantityDecimals = lot.toFixed(8).replace(/0+$/, '').split('.')[1].length;
+    const quantityScale = 10 ** quantityDecimals;
+    const stepUnits = Math.round(lot * quantityScale);
     return {
       trades,
       execute(bar, target, signalDate) {
         if (target === (units > 0)) return;
         const side = target ? 'buy' : 'sell';
         const price = bar.open * (1 + (target ? slipRate : -slipRate));
-        const count = target ? Math.floor((cash * exposure / 100) / (price * (1 + feeRate)) / lot) * lot : units;
+        let count = units;
+        if (target) {
+          const budget = cash * exposure / 100;
+          const lots = Math.floor(budget / (price * (1 + feeRate)) / lot);
+          const quantity = lots * stepUnits;
+          if (!Number.isSafeInteger(quantity)) {
+            throw new Error('订单数量超过精确计算范围，请调整资金规模或行情价格。');
+          }
+          count = quantity / quantityScale;
+        }
         if (!count) return;
-        if (!Number.isSafeInteger(count)) throw new Error('订单数量超过精确计算范围，请调整资金规模或行情价格。');
         const notional = price * count;
         const commission = notional * feeRate;
         const cashDelta = target ? -(notional + commission) : notional - commission;

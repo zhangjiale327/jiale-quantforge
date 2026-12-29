@@ -76,6 +76,10 @@ input { font-variant-numeric: tabular-nums; }
 .dataset small { display: block; font-variant-numeric: tabular-nums; }
 .data-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .settings-row, .method { margin-top: 9px; }
+.binance-source { margin: 11px 0; padding: 10px; border: 1px solid var(--line); border-radius: 7px; }
+.binance-source summary { font-size: 13px; font-weight: 650; }
+.source-field { display: grid; gap: 5px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.source-hint { margin: 7px 0; font-size: 12px; color: var(--muted); }
 .method code { display: inline-block; margin-top: 4px; font-size: 11px; }
 .hint { margin: 6px 0 9px; min-height: 2.8em; }
 .button {

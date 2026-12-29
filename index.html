@@ -7,6 +7,7 @@
   <title>QuantForge · 量化研究工作台</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="engine.js"></script>
+  <script defer src="binance.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -36,6 +37,17 @@
               <button type="button" class="text-button" id="reset-data" hidden>恢复示例</button>
             </div>
             <details class="method"><summary>CSV 字段</summary><code>date,open,high,low,close</code><br>日期格式 YYYY-MM-DD，UTF-8 编码。</details>
+            <details class="binance-source" open>
+              <summary>币安现货日线</summary>
+              <label class="source-field">交易对<input id="binance-symbol" type="text" value="BTCUSDT" placeholder="BTCUSDT" maxlength="32" spellcheck="false" autocomplete="off"></label>
+              <div class="grid settings-row">
+                <label>获取起始日<input type="date" id="binance-start"></label>
+                <label>获取结束日<input type="date" id="binance-end"></label>
+              </div>
+              <p class="source-hint">日期按 UTC 计算，只取已收盘日线。</p>
+              <button type="button" id="load-binance" class="button secondary">获取行情并回测</button>
+              <p id="binance-status" class="status" role="status"></p>
+            </details>
             <div class="grid settings-row">
               <label>开始日期<input type="date" id="start" required></label>
               <label>结束日期<input type="date" id="end" required></label>
@@ -62,7 +74,7 @@
               <label>入场仓位（%）<input id="exposure" type="number" value="100" min="0.0001" max="100" step="any" required></label>
               <label>手续费（bp）<input id="fee" type="number" value="5" min="0" max="1000" step="any" required></label>
               <label>单边滑点（bp）<input id="slippage" type="number" value="3" min="0" max="1000" step="any" required></label>
-              <label>每手单位数<input id="lot" type="number" value="1" min="1" max="1000000" step="1" required></label>
+              <label>下单数量步长<input id="lot" type="number" value="1" min="0.00000001" max="1000000" step="any" required></label>
               <label>年化交易日<input id="periods" type="number" value="252" min="1" max="366" step="1" required></label>
             </div>
           </fieldset>
