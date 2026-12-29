@@ -2,7 +2,7 @@
 
 const QuantEngine = (() => {
   const DAY = 86400000;
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const MAX_ROWS = 30000;
   const STRATEGIES = {
     sma: {
@@ -105,7 +105,7 @@ const QuantEngine = (() => {
     return bars.sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  function demoBars() {
+  function demoBars(perpetual = false) {
     let seed = 97531;
     const random = () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -115,14 +115,19 @@ const QuantEngine = (() => {
     let previous = 100;
     for (let day = Date.UTC(2023, 0, 2); day <= Date.UTC(2025, 11, 31); day += DAY) {
       const timestamp = new Date(day);
-      if ([0, 6].includes(timestamp.getUTCDay())) continue;
+      if (!perpetual && [0, 6].includes(timestamp.getUTCDay())) continue;
       const step = bars.length;
       const open = previous * (1 + (random() - 0.5) * 0.011);
       const cycle = 0.0038 * Math.sin(step / 35) + 0.0013 * Math.sin(step / 13);
       const close = open * (1.00045 + cycle + (random() - 0.5) * 0.03);
       const high = Math.max(open, close) * (1 + random() * 0.012);
       const low = Math.min(open, close) * (1 - random() * 0.012);
-      bars.push({ date: timestamp.toISOString().slice(0, 10), open, high, low, close });
+      const bar = { date: timestamp.toISOString().slice(0, 10), open, high, low, close };
+      if (perpetual) {
+        bar.mark = { open, high, low, close };
+        bar.funding = [0, 8, 16].map(hour => ({ time: day + hour * 3600000, rate: 0.0001, price: open }));
+      }
+      bars.push(bar);
       previous = close;
     }
     return bars;
@@ -147,35 +152,75 @@ const QuantEngine = (() => {
       throw new Error('下单数量步长须为 0.00000001 至 1,000,000，最多 8 位小数。');
     }
     if (!Number.isInteger(periods) || periods < 1 || periods > 366) throw new Error('年化交易日须为 1 至 366 的整数。');
+    if (config.market === 'perpetual') {
+      const { direction, leverage, maintenanceRate, minQty = 0, minNotional = 0 } = config;
+      if (!['long', 'short', 'both'].includes(direction)) throw new Error('请选择合约交易方向。');
+      if (!Number.isInteger(leverage) || leverage < 1 || leverage > 125) {
+        throw new Error('模拟杠杆须为 1 至 125 的整数。');
+      }
+      if (!Number.isFinite(maintenanceRate) || maintenanceRate <= 0 || maintenanceRate >= 100 / leverage) {
+        throw new Error('维持保证金率须大于 0 且小于初始保证金率（100% ÷ 杠杆）。');
+      }
+      if (![minQty, minNotional].every(value => Number.isFinite(value) && value >= 0)) {
+        throw new Error('合约最小数量或名义金额有误。');
+      }
+    } else if (config.market !== undefined && config.market !== 'spot') {
+      throw new Error('不支持该市场类型。');
+    }
     if (strategy === 'hold') return;
     if (![fast, slow].every(period => Number.isInteger(period) && period >= 1 && period <= 500) || fast >= slow) {
       throw new Error('策略周期须在 1 至 500 之间，较短周期须小于较长周期。');
     }
   }
 
+  // 目标仓位用 1、0、-1 分别表示多头、空仓、空头。
   function makeSignal(bars, config) {
     const { strategy, fast, slow } = config;
-    if (strategy === 'hold') return () => true;
+    const direction = config.market === 'perpetual' ? config.direction : 'long';
+    const allowLong = direction !== 'short';
+    const allowShort = direction !== 'long';
+    if (strategy === 'hold') return () => allowLong ? 1 : -1;
     if (strategy === 'sma') {
       const sums = [0];
       for (const bar of bars) sums.push(sums[sums.length - 1] + bar.close);
       return (i) => {
         const end = i + 1;
-        if (end < slow) return false;
-        return (sums[end] - sums[end - fast]) / fast > (sums[end] - sums[end - slow]) / slow;
+        if (end < slow) return 0;
+        const fastAverage = (sums[end] - sums[end - fast]) / fast;
+        const slowAverage = (sums[end] - sums[end - slow]) / slow;
+        if (allowLong && fastAverage > slowAverage) return 1;
+        if (allowShort && fastAverage < slowAverage) return -1;
+        return 0;
       };
     }
     return (i, target) => {
-      if (i < slow) return false;
-      if (target) {
-        let floor = Infinity;
-        for (let j = i - fast; j < i; j++) floor = Math.min(floor, bars[j].low);
-        return bars[i].close >= floor;
+      if (i < slow) return 0;
+      let high = -Infinity, low = Infinity;
+      for (let j = i - 1; j >= i - slow; j--) {
+        high = Math.max(high, bars[j].high);
+        low = Math.min(low, bars[j].low);
+        if (j === i - fast) {
+          if (target === 1 && bars[i].close >= low) return 1;
+          if (target === -1 && bars[i].close <= high) return -1;
+        }
       }
-      let ceiling = -Infinity;
-      for (let j = i - slow; j < i; j++) ceiling = Math.max(ceiling, bars[j].high);
-      return bars[i].close > ceiling;
+      if (allowLong && bars[i].close > high) return 1;
+      if (allowShort && bars[i].close < low) return -1;
+      return 0;
     };
+  }
+
+  function orderQuantity(budget, price, feeRate, lot, leverage = 1) {
+    const rawLots = budget / (price * (1 / leverage + feeRate)) / lot;
+    const nearest = Math.round(rawLots);
+    const lots = Math.abs(rawLots - nearest) <= rawLots * Number.EPSILON * 2 ? nearest : Math.floor(rawLots);
+    const decimals = lot.toFixed(8).replace(/0+$/, '').split('.')[1].length;
+    const scale = 10 ** decimals;
+    const quantity = lots * Math.round(lot * scale);
+    if (!Number.isSafeInteger(quantity)) {
+      throw new Error('订单数量超过精确计算范围，请调整资金规模或行情价格。');
+    }
+    return quantity / scale;
   }
 
   function makeAccount({ capital, fee, slippage, exposure, lot }) {
@@ -183,24 +228,16 @@ const QuantEngine = (() => {
     const trades = [];
     const feeRate = fee / 10000;
     const slipRate = slippage / 10000;
-    const quantityDecimals = lot.toFixed(8).replace(/0+$/, '').split('.')[1].length;
-    const quantityScale = 10 ** quantityDecimals;
-    const stepUnits = Math.round(lot * quantityScale);
     return {
       trades,
       execute(bar, target, signalDate) {
-        if (target === (units > 0)) return;
+        if (target === Math.sign(units)) return;
         const side = target ? 'buy' : 'sell';
         const price = bar.open * (1 + (target ? slipRate : -slipRate));
         let count = units;
         if (target) {
           const budget = cash * exposure / 100;
-          const lots = Math.floor(budget / (price * (1 + feeRate)) / lot);
-          const quantity = lots * stepUnits;
-          if (!Number.isSafeInteger(quantity)) {
-            throw new Error('订单数量超过精确计算范围，请调整资金规模或行情价格。');
-          }
-          count = quantity / quantityScale;
+          count = orderQuantity(budget, price, feeRate, lot);
         }
         if (!count) return;
         const notional = price * count;
@@ -218,12 +255,114 @@ const QuantEngine = (() => {
     };
   }
 
+  function makePerpetualAccount(config) {
+    const { capital, exposure, lot, leverage, minQty = 0, minNotional = 0 } = config;
+    const feeRate = config.fee / 10000;
+    const slipRate = config.slippage / 10000;
+    const maintenance = config.maintenanceRate / 100;
+    const trades = [];
+    const settlements = [];
+    let cash = capital, units = 0, entryPrice = 0;
+    let liquidated = false;
+    let skippedEntries = 0;
+
+    function equityAt(mark) {
+      return cash + units * (mark - entryPrice);
+    }
+
+    function fill(date, signalDate, reference, target, liquidation = false) {
+      const opening = target !== 0;
+      const side = target > Math.sign(units) ? 'buy' : 'sell';
+      const price = reference * (1 + (side === 'buy' ? slipRate : -slipRate));
+      let count = Math.abs(units);
+      let realizedPnl = 0;
+      if (opening) {
+        count = orderQuantity(cash * exposure / 100, price, feeRate, lot, leverage);
+        if (!count || count < minQty || count * price < minNotional * (1 - Number.EPSILON * 2)) {
+          skippedEntries++;
+          return;
+        }
+        entryPrice = price;
+      } else {
+        realizedPnl = units * (price - entryPrice);
+      }
+      const direction = (opening ? target : units) > 0 ? 'long' : 'short';
+      const action = (liquidation ? 'liquidate_' : opening ? 'open_' : 'close_') + direction;
+      const commission = price * count * feeRate;
+      cash = Math.max(0, cash + realizedPnl - commission);
+      units = target * count;
+      trades.push({ date, signalDate, side, action, price, units: count, realizedPnl, commission, cash });
+    }
+
+    function checkMargin(bar, mark, intraday = false) {
+      if (!units || equityAt(mark) > Math.abs(units) * mark * maintenance) return;
+      // 跳空直接按观察到的标记价退出，日内触线按维持保证金等式推算触发价。
+      const trigger = (units * entryPrice - cash) / (units - Math.abs(units) * maintenance);
+      fill(bar.date, null, intraday ? trigger : mark, 0, true);
+      liquidated = true;
+    }
+
+    function settle(event) {
+      if (!units) return;
+      const income = -units * event.price * event.rate;
+      cash += income;
+      settlements.push({ ...event, units, income });
+    }
+
+    function step(bar, target, signalDate) {
+      const { mark, funding } = bar;
+      if (!mark || ![mark.open, mark.high, mark.low, mark.close].every(value => Number.isFinite(value) && value > 0)
+          || !Array.isArray(funding)) {
+        throw new Error(`${bar.date} 缺少合约标记价或资金费数据。`);
+      }
+      const start = Date.parse(bar.date);
+      let previous = start - 1;
+      for (const event of funding) {
+        if (!Number.isSafeInteger(event.time) || event.time <= previous || event.time >= start + DAY
+            || !Number.isFinite(event.rate) || !Number.isFinite(event.price) || event.price <= 0) {
+          throw new Error(`${bar.date} 的资金费数据有误。`);
+        }
+        previous = event.time;
+      }
+      // 币安公布的整点结算时间可能有毫秒尾差。零点资金费归上一日持仓。
+      const atOpen = start + 60000;
+      for (const event of funding) {
+        if (event.time < atOpen) settle(event);
+      }
+      checkMargin(bar, mark.open);
+      if (!liquidated && target !== null && target !== Math.sign(units)) {
+        if (units) fill(bar.date, signalDate, bar.open, 0);
+        if (target && cash > 0) fill(bar.date, signalDate, bar.open, target);
+      }
+      checkMargin(bar, mark.open);
+      checkMargin(bar, units > 0 ? mark.low : mark.high, true);
+      for (const event of funding) {
+        if (event.time < atOpen) continue;
+        settle(event);
+        checkMargin(bar, event.price);
+      }
+      checkMargin(bar, mark.close);
+      const equity = equityAt(mark.close);
+      if (!Number.isFinite(equity)) throw new Error('合约权益超出计算范围。');
+      return { equity, units, markPrice: mark.close, walletBalance: cash };
+    }
+
+    function stats() {
+      return {
+        funding: settlements.reduce((sum, event) => sum + event.income, 0),
+        liquidations: Number(liquidated),
+        skippedEntries
+      };
+    }
+    return { step, stats, trades, settlements };
+  }
+
   function summarize(curve, trades, capital, periods, key) {
     let peak = capital, maxDrawdown = 0, previous = capital;
     let sum = 0, squares = 0;
     for (const point of curve) {
       const equity = point[key];
-      const dailyReturn = equity / previous - 1;
+      const dailyReturn = previous > 0 ? equity / previous - 1 : 0;
       sum += dailyReturn;
       squares += dailyReturn * dailyReturn;
       previous = equity;
@@ -252,21 +391,28 @@ const QuantEngine = (() => {
       throw new Error('所选区间内至少需要两条行情。');
     }
     const algorithm = makeSignal(bars, config);
-    const account = makeAccount(config);
-    const benchmark = makeAccount(config);
+    const perpetual = config.market === 'perpetual';
+    const account = perpetual ? makePerpetualAccount(config) : makeAccount(config);
+    const benchmark = perpetual ? makePerpetualAccount({ ...config, leverage: 1 }) : makeAccount(config);
     const curve = [];
     let peak = config.capital;
-    let target = config.strategy === 'hold';
-    // 区间外行情只用于预热指标。交易信号从区间首日收盘开始。
+    let target = config.strategy === 'hold' ? algorithm(first) : 0;
     for (let i = first; i < bars.length && bars[i].date <= config.end; i++) {
       const bar = bars[i];
-      if (config.strategy !== 'hold' || i === first) {
-        account.execute(bar, target, i > first ? bars[i - 1].date : null);
+      const signalDate = i > first ? bars[i - 1].date : null;
+      const order = config.strategy === 'hold' && i > first ? null : target;
+      let position, reference;
+      if (perpetual) {
+        position = account.step(bar, order, signalDate);
+        reference = benchmark.step(bar, i === first ? 1 : null, null);
+      } else {
+        if (order !== null) account.execute(bar, order, signalDate);
+        if (i === first) benchmark.execute(bar, 1, null);
+        position = account.mark(bar.close);
+        reference = benchmark.mark(bar.close);
       }
-      if (i === first) benchmark.execute(bar, true, null);
-      const { equity, units } = account.mark(bar.close);
-      peak = Math.max(peak, equity);
-      curve.push({ date: bar.date, equity, benchmark: benchmark.mark(bar.close).equity, drawdown: equity / peak - 1, units });
+      peak = Math.max(peak, position.equity);
+      curve.push({ date: bar.date, ...position, benchmark: reference.equity, drawdown: position.equity / peak - 1 });
       target = algorithm(i, target);
     }
     const metrics = summarize(curve, account.trades, config.capital, config.periods, 'equity');
@@ -274,7 +420,14 @@ const QuantEngine = (() => {
     for (const report of [metrics, baseline]) {
       if (!Number.isFinite(report.annualReturn)) report.annualReturn = null;
     }
-    return { version: VERSION, config: { ...config }, curve, metrics, baseline, trades: account.trades, benchmarkTrades: benchmark.trades };
+    const result = { version: VERSION, config: { ...config }, curve, metrics, baseline, trades: account.trades, benchmarkTrades: benchmark.trades };
+    if (perpetual) {
+      Object.assign(metrics, account.stats());
+      Object.assign(baseline, benchmark.stats());
+      result.settlements = account.settlements;
+      result.benchmarkSettlements = benchmark.settlements;
+    }
+    return result;
   }
 
   return { STRATEGIES, parseCsv, demoBars, run };

@@ -17,7 +17,7 @@
   </header>
   <main>
     <div class="page-heading">
-      <div><h1>策略回测</h1><p>用日线行情测试策略，比较收益、回撤和成交成本。</p></div>
+      <div><h1>策略回测</h1><p>用币安日线测试策略，查看收益、回撤和交易成本。</p></div>
       <button type="button" id="export-report" class="button secondary" disabled>下载报告 <span aria-hidden="true">↓</span></button>
     </div>
 
@@ -26,32 +26,48 @@
         <h2 id="controls-title">回测设置</h2>
         <form id="settings">
           <fieldset>
-            <legend>行情数据</legend>
+            <legend>行情与市场</legend>
+            <label class="sr-only" for="binance-market">币安市场</label>
+            <select id="binance-market">
+              <option value="perpetual">币安 USDT 本位永续合约</option>
+              <option value="spot">币安现货</option>
+            </select>
+            <label class="source-field">交易对<input id="binance-symbol" type="text" value="BTCUSDT" placeholder="BTCUSDT" maxlength="32" spellcheck="false" autocomplete="off"></label>
+            <div class="grid settings-row">
+              <label>获取起始日<input type="date" id="binance-start"></label>
+              <label>获取结束日<input type="date" id="binance-end"></label>
+            </div>
+            <p class="source-hint">按 UTC 获取已收盘的日线。</p>
+            <button type="button" id="load-binance" class="button secondary">获取行情并回测</button>
+            <p id="binance-status" class="status" role="status"></p>
             <div class="dataset">
               <strong id="data-name">合成示例行情</strong>
               <small id="data-meta"></small>
               <small id="data-range"></small>
             </div>
             <div class="data-actions">
-              <label class="button secondary upload"><input id="csv-file" type="file" accept=".csv,text/csv">导入 CSV</label>
+              <label class="button secondary upload"><input id="csv-file" type="file" accept=".csv,text/csv">导入现货 CSV</label>
               <button type="button" class="text-button" id="reset-data" hidden>恢复示例</button>
+              <details class="method"><summary>CSV 字段</summary><code>date,open,high,low,close</code><br>日期格式 YYYY-MM-DD，UTF-8 编码。</details>
             </div>
-            <details class="method"><summary>CSV 字段</summary><code>date,open,high,low,close</code><br>日期格式 YYYY-MM-DD，UTF-8 编码。</details>
-            <details class="binance-source" open>
-              <summary>币安现货日线</summary>
-              <label class="source-field">交易对<input id="binance-symbol" type="text" value="BTCUSDT" placeholder="BTCUSDT" maxlength="32" spellcheck="false" autocomplete="off"></label>
-              <div class="grid settings-row">
-                <label>获取起始日<input type="date" id="binance-start"></label>
-                <label>获取结束日<input type="date" id="binance-end"></label>
-              </div>
-              <p class="source-hint">日期按 UTC 计算，只取已收盘日线。</p>
-              <button type="button" id="load-binance" class="button secondary">获取行情并回测</button>
-              <p id="binance-status" class="status" role="status"></p>
-            </details>
             <div class="grid settings-row">
-              <label>开始日期<input type="date" id="start" required></label>
-              <label>结束日期<input type="date" id="end" required></label>
+              <label>回测开始日期<input type="date" id="start" required></label>
+              <label>回测结束日期<input type="date" id="end" required></label>
             </div>
+          </fieldset>
+          <fieldset id="contract-settings">
+            <legend>永续合约 · 全仓模拟</legend>
+            <div class="grid">
+              <label>交易方向
+                <select id="direction">
+                  <option value="both">多空切换</option>
+                  <option value="long">只做多</option>
+                  <option value="short">只做空</option>
+                </select>
+              </label>
+              <label>杠杆倍数<input type="number" id="leverage" value="1" min="1" max="125" step="1" required></label>
+            </div>
+            <label class="source-field">估算维持保证金率（%）<input id="maintenanceRate" type="number" min="0.0001" max="99.99" step="any" value="0.5" required></label>
           </fieldset>
           <fieldset>
             <legend>策略</legend>
@@ -70,8 +86,8 @@
           <fieldset>
             <legend>资金与成交</legend>
             <div class="grid">
-              <label>初始资金<input id="capital" type="number" value="100000" min="1" max="1000000000000" step="any" required></label>
-              <label>入场仓位（%）<input id="exposure" type="number" value="100" min="0.0001" max="100" step="any" required></label>
+              <label><span id="capital-label">初始资金</span><input id="capital" type="number" value="100000" min="1" max="1000000000000" step="any" required></label>
+              <label><span id="exposure-label">入场仓位（%）</span><input id="exposure" type="number" value="100" min="0.0001" max="100" step="any" required></label>
               <label>手续费（bp）<input id="fee" type="number" value="5" min="0" max="1000" step="any" required></label>
               <label>单边滑点（bp）<input id="slippage" type="number" value="3" min="0" max="1000" step="any" required></label>
               <label>下单数量步长<input id="lot" type="number" value="1" min="0.00000001" max="1000000" step="any" required></label>
@@ -102,6 +118,12 @@
           <canvas id="chart" tabindex="0" aria-label="策略表现图。使用左右方向键查看每日数据。"></canvas>
           <p id="chart-reading" class="sr-only" role="status"></p>
         </section>
+        <section class="panel contract-summary" id="contract-summary" aria-label="永续合约明细" hidden>
+          <div><span>资金费净额（USDT）</span><strong id="net-funding"></strong></div>
+          <div><span>期末持仓</span><strong id="end-position"></strong></div>
+          <div><span>模拟强平</span><strong id="liquidation"></strong></div>
+          <p id="contract-info"></p>
+        </section>
         <section class="panel trades" aria-labelledby="trades-title">
           <div class="panel-heading">
             <div><h2 id="trades-title">成交明细</h2><p id="trade-summary"></p></div>
@@ -120,8 +142,15 @@
           </div>
         </section>
         <details class="panel assumptions"><summary>回测口径</summary>
-          <p>趋势和突破策略在收盘生成信号，下一条行情的开盘成交。买入持有和基准在区间首日开盘建仓。手续费、滑点、仓位和每手单位数对策略与基准同样适用。单边滑点 3 bp 时，开盘价 100 的模拟买入价为 100.03，模拟卖出价为 99.97，手续费另计。</p>
-          <p>入场仓位按当时现金预算计算。每日按收盘价估值，期末持仓继续计入权益。回撤高点从初始资金开始。收益、费用和权益使用行情的计价单位。</p>
+          <div id="spot-method">
+            <p>趋势和突破策略在收盘生成信号，下一条行情的开盘成交。买入持有和基准在区间首日开盘建仓。手续费、滑点、仓位和每手单位数对策略与基准同样适用。单边滑点 3 bp 时，开盘价 100 的模拟买入价为 100.03，模拟卖出价为 99.97，手续费另计。</p>
+            <p>入场仓位按当时现金预算计算。每日按收盘价估值，期末持仓继续计入权益。回撤高点从初始资金开始。收益、费用和权益使用行情的计价单位。</p>
+          </div>
+          <div id="contract-method" hidden>
+            <p>USDT 本位永续合约按单向持仓模拟。均线和突破策略在收盘生成信号，次日开盘成交，反手时先平后开。基准在首日以 1 倍杠杆做多持有。</p>
+            <p>开仓预算含保证金和手续费。全仓模式下，账户全部余额支持当前仓位。资金费按结算时的持仓和标记价收付，正费率下多头支付、空头收取。UTC 零点资金费计入开盘交易前的仓位。</p>
+            <p>日终按标记价估值。用固定维持保证金率和标记价日内高低点估算强平，假设日内极值先于日内资金费结算。触发后结束交易，按剩余余额记录后续权益。实际强平受风险档位、价格路径及清算费用影响。</p>
+          </div>
         </details>
       </div>
     </div>

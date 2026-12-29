@@ -1,9 +1,11 @@
 'use strict';
 
 const BinanceMarket = (() => {
-  const endpoint = 'https://data-api.binance.vision/api/v3/';
-  const day = 86400000;
-  const maxCandlesPerRequest = 1000;
+  const spotEndpoint = 'https://data-api.binance.vision/api/v3/';
+  const futuresEndpoint = 'https://fapi.binance.com/fapi/v1/';
+  const hour = 3600000;
+  const day = 24 * hour;
+  const pageSize = 1000;
   const warmupDays = 500;
   const maxDays = 366 * 5;
 
@@ -21,19 +23,21 @@ const BinanceMarket = (() => {
     return value;
   }
 
-  async function get(path, params, signal) {
+  async function get(endpoint, path, params, signal) {
+    const url = new URL(path, endpoint);
+    url.search = new URLSearchParams(params);
     let response;
     try {
-      response = await fetch(endpoint + path + '?' + new URLSearchParams(params), { signal });
+      response = await fetch(url, { signal });
     } catch (error) {
-      if (signal.aborted) throw error;
-      throw new Error('无法连接币安公开行情接口。请检查网络，或用 CSV 导入行情。');
+      if (signal?.aborted) throw error;
+      throw new Error('无法连接币安公开行情接口，请检查网络后重试。');
     }
     if (response.status === 418 || response.status === 429) {
       throw new Error('币安接口请求过于频繁，请稍后重试。');
     }
     if (response.status === 403 || response.status === 451) {
-      throw new Error(`当前网络无法访问币安公开行情（HTTP ${response.status}）。可用 CSV 导入行情。`);
+      throw new Error(`当前网络无法访问币安公开行情（HTTP ${response.status}）。`);
     }
     if (response.status === 400 && path === 'exchangeInfo') {
       throw new Error('找不到该币安交易对，请检查交易对代码。');
@@ -42,32 +46,13 @@ const BinanceMarket = (() => {
     return response.json();
   }
 
-  async function load({ symbol, start, end, signal }) {
-    const pair = symbol.trim().toUpperCase();
-    if (!/^[A-Z0-9]{2,32}$/.test(pair)) throw new Error('请输入币安交易对代码，例如 BTCUSDT。');
-    const startTime = timestamp(start);
-    const endTime = timestamp(end);
-    if (startTime >= endTime) throw new Error('回测区间至少需要两个日期。');
-    if (end > lastClosedDay()) throw new Error('结束日期不能晚于 UTC 昨日。');
-    if (endTime - startTime >= maxDays * day) throw new Error('一次最多获取约 5 年日线。');
-
-    const markets = await get('exchangeInfo', { symbol: pair }, signal);
-    const market = markets?.symbols?.find(item => item.symbol === pair && item.isSpotTradingAllowed);
-    if (!market) throw new Error('找不到该币安现货交易对。');
-    const quantityStep = Number(market.filters?.find(filter => filter.filterType === 'LOT_SIZE')?.stepSize);
-    if (!Number.isFinite(quantityStep) || quantityStep <= 0) throw new Error('币安未返回有效的现货数量步长。');
-
+  async function dailyBars(request, path, symbol, from, until) {
     const csv = ['date,open,high,low,close'];
-    const until = endTime + day;
-    for (let since = startTime - warmupDays * day; since < until; since += maxCandlesPerRequest * day) {
-      const next = Math.min(since + maxCandlesPerRequest * day, until);
-      const candles = await get('klines', {
-        symbol: pair,
-        interval: '1d',
-        limit: maxCandlesPerRequest,
-        startTime: since,
-        endTime: next - 1
-      }, signal);
+    for (let since = from; since < until; since += pageSize * day) {
+      const next = Math.min(since + pageSize * day, until);
+      const candles = await request(path, {
+        symbol, interval: '1d', limit: pageSize, startTime: since, endTime: next - 1
+      });
       if (!Array.isArray(candles)) throw new Error('币安返回的日线格式有误。');
       for (const candle of candles) {
         if (!Array.isArray(candle)) throw new Error('币安返回的日线格式有误。');
@@ -79,22 +64,133 @@ const BinanceMarket = (() => {
         csv.push([dateString(openTime), open, high, low, close].join(','));
       }
     }
-
     if (csv.length < 3) throw new Error('该区间的币安日线不足两条，请选择其他日期。');
     const bars = QuantEngine.parseCsv(csv.join('\n'));
-    const first = bars.findIndex(bar => bar.date >= start);
-    const last = bars[bars.length - 1].date;
-    if (first < 0 || bars.length - first < 2) throw new Error('该区间的币安日线不足两条，请选择其他日期。');
     for (let i = 1; i < bars.length; i++) {
       if (Date.parse(bars[i].date) - Date.parse(bars[i - 1].date) !== day) {
         throw new Error(`币安日线在 ${bars[i - 1].date} 后有缺口，无法准确回测。`);
       }
     }
+    return bars;
+  }
+
+  // 币安早期的资金费率记录缺少结算标记价，用同一整点的标记价小时线开盘价估算。
+  async function fillFundingPrices(request, symbol, events) {
+    const missing = events.filter(event => event.price === null);
+    let i = 0;
+    while (i < missing.length) {
+      const startTime = Math.floor(missing[i].time / hour) * hour;
+      const endTime = Math.min(startTime + pageSize * hour - 1, missing.at(-1).time);
+      const candles = await request('markPriceKlines', {
+        symbol, interval: '1h', startTime, endTime, limit: pageSize
+      });
+      if (!Array.isArray(candles)) throw new Error('币安的小时标记价格格式有误。');
+      const prices = new Map(candles.map(candle => [candle[0], Number(candle[1])]));
+      while (i < missing.length && missing[i].time <= endTime) {
+        const event = missing[i++];
+        const price = prices.get(Math.floor(event.time / hour) * hour);
+        if (!Number.isFinite(price) || price <= 0 || event.time % hour >= 60000) {
+          throw new Error(`${dateString(event.time)} 缺少可用于资金费结算的标记价格。`);
+        }
+        event.price = price;
+        event.estimated = true;
+      }
+    }
+    return missing.length;
+  }
+
+  async function fundingHistory(request, symbol, from, until, onboardDate) {
+    const events = [];
+    // 结算可按 1、4、8 小时等不同间隔发生。允许整点附近的毫秒延迟。
+    const maxGap = 8 * hour + 60000;
+    let cursor = from;
+    let previous = Math.max(from, onboardDate || 0);
+    while (cursor < until) {
+      const page = await request('fundingRate', { symbol, startTime: cursor, endTime: until - 1, limit: pageSize });
+      if (!Array.isArray(page)) throw new Error('币安返回的资金费率格式有误。');
+      for (const item of page) {
+        const time = item.fundingTime;
+        const rate = Number(item.fundingRate);
+        const price = item.markPrice == null || item.markPrice === '' ? null : Number(item.markPrice);
+        if (item.symbol !== symbol || !Number.isSafeInteger(time) || time < cursor || time >= until ||
+            item.fundingRate == null || String(item.fundingRate).trim() === '' || !Number.isFinite(rate) ||
+            (price !== null && (!Number.isFinite(price) || price <= 0))) {
+          throw new Error('币安返回的资金费率、时间或标记价格有误。');
+        }
+        if (time - previous > maxGap) throw new Error(`${dateString(previous)} 附近的资金费率历史有缺口。`);
+        events.push({ time, rate, price });
+        previous = time;
+        cursor = time + 1;
+      }
+      if (page.length < pageSize) break;
+    }
+    if (!events.length || until - previous > maxGap) throw new Error('币安资金费率记录未覆盖回测区间。');
+    const fundingPriceFallbacks = await fillFundingPrices(request, symbol, events);
+    return { events, fundingPriceFallbacks };
+  }
+
+  async function load({ symbol, start, end, signal, market = 'spot' }) {
+    if (!['spot', 'perpetual'].includes(market)) throw new Error('请选择现货或 USDT 本位永续合约。');
+    const perpetual = market === 'perpetual';
+    const pair = symbol.trim().toUpperCase();
+    if (!/^[A-Z0-9]{2,32}$/.test(pair)) throw new Error('请输入币安交易对代码，例如 BTCUSDT。');
+    const startTime = timestamp(start);
+    const endTime = timestamp(end);
+    if (startTime >= endTime) throw new Error('回测区间至少需要两个日期。');
+    if (end > lastClosedDay()) throw new Error('结束日期不能晚于 UTC 昨日。');
+    if (endTime - startTime >= maxDays * day) throw new Error('一次最多获取约 5 年日线。');
+
+    const endpoint = perpetual ? futuresEndpoint : spotEndpoint;
+    const request = (path, params) => get(endpoint, path, params, signal);
+    const info = await request('exchangeInfo', perpetual ? {} : { symbol: pair });
+    const product = info.symbols?.find(item => item.symbol === pair);
+    if (perpetual) {
+      if (product?.contractType !== 'PERPETUAL' || product.marginAsset !== 'USDT' || product.quoteAsset !== 'USDT') {
+        throw new Error('找不到该币安 USDT 本位永续合约，请检查合约代码。');
+      }
+    } else if (!product?.isSpotTradingAllowed) {
+      throw new Error('找不到该币安现货交易对。');
+    }
+    const filters = product.filters || [];
+    const lot = filters.find(filter => filter.filterType === 'LOT_SIZE');
+    const quantityStep = Number(lot?.stepSize);
+    const minQty = Number(lot?.minQty);
+    const notional = filters.find(filter => ['MIN_NOTIONAL', 'NOTIONAL'].includes(filter.filterType));
+    const minNotional = Number(notional?.notional ?? notional?.minNotional ?? 0);
+    if (!Number.isFinite(quantityStep) || quantityStep <= 0 ||
+        (perpetual && (!Number.isFinite(minQty) || minQty <= 0 || !Number.isFinite(minNotional) || minNotional <= 0))) {
+      throw new Error('币安未返回有效的下单数量或金额限制。');
+    }
+
+    const until = endTime + day;
+    const bars = await dailyBars(request, 'klines', pair, startTime - warmupDays * day, until);
+    const first = bars.findIndex(bar => bar.date >= start);
+    const last = bars[bars.length - 1].date;
+    if (first < 0 || bars.length - first < 2) throw new Error('该区间的币安日线不足两条，请选择其他日期。');
     if (last !== end) throw new Error(`该交易对的日线只返回到 ${last}，请调整结束日期。`);
 
+    let fundingPriceFallbacks = 0;
+    if (perpetual) {
+      const from = Date.parse(bars[first].date);
+      const [marks, funding] = await Promise.all([
+        dailyBars(request, 'markPriceKlines', pair, from, until),
+        fundingHistory(request, pair, from, until, product.onboardDate)
+      ]);
+      if (marks.length !== bars.length - first) throw new Error('币安标记价格未覆盖回测区间。');
+      fundingPriceFallbacks = funding.fundingPriceFallbacks;
+      for (const [index, { open, high, low, close }] of marks.entries()) {
+        const bar = bars[first + index];
+        bar.mark = { open, high, low, close };
+        bar.funding = [];
+      }
+      for (const event of funding.events) {
+        const index = first + Math.floor((event.time - from) / day);
+        bars[index].funding.push(event);
+      }
+    }
     return {
-      bars, start: bars[first].date, warmup: first, quantityStep,
-      symbol: pair, base: market.baseAsset, quote: market.quoteAsset
+      market, bars, start: bars[first].date, warmup: first, quantityStep, minQty, minNotional,
+      symbol: pair, base: product.baseAsset, quote: product.quoteAsset, fundingPriceFallbacks
     };
   }
 
