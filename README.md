@@ -26,6 +26,19 @@ date,open,high,low,close
 
 [币安合约行情](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Kline-Candlestick-Data) · [标记价格](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Mark-Price-Kline-Candlestick-Data) · [历史资金费率](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Get-Funding-Rate-History) · [现货公开行情](https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only)
 
+## 策略中心和策略工厂
+
+在「策略回测」选取币安现货或永续合约日线、CSV 或合成行情，调整区间、初始资金和交易成本。打开「策略中心」，可比较各策略的累计收益、最大回撤、夏普比率和成交笔数。自定义策略使用各自保存的仓位。按「查看回测」可看具体成交并下载含规则的 JSON 报告。
+
+选择「新建策略」，或者从双均线、通道突破卡片点击「用作模板」。在「策略工厂」中分别添加 1 至 8 个买卖条件，每组可选全部满足或任一满足。比较方式支持高于、低于、含等号的比较以及上穿和下穿。修改规则时自动预览。选择「保存并回测」进入完整回测，或先保存到策略中心再编辑、复制和删除。策略保存在当前浏览器的本地存储中，切换设备、浏览器或站点地址后需要重新配置。
+
+以现货为例，买入组选择全部满足，添加 RSI(14) 低于 30 和 MACD 的 DIF 上穿 DEA。卖出组设置 RSI(14) 高于 70。入场仓位填 20%，止盈填 8%，止损填 3%。收盘价相对买入成交价达到任意一个风控阈值，会独立触发卖出信号，按下一根日线开盘价计入滑点成交，实际盈亏可能超出设置的比例。
+
+- RSI 使用 Wilder 平滑，涨跌都为零时取 50。EMA 使用首个完整窗口的均值初始化，MACD 使用快慢 EMA 之差和差值的信号线。
+- 双均线、收盘价与均线可选 MA 或 EMA。通道比较取当日之前的 N 日最高价或最低价。上穿、下穿要求上一日和当日的两侧数值均可用。
+- 每条条件在指标有足够的历史数据后生效。空仓时检查开仓条件，持仓时检查相应方向的退出条件。
+- 永续合约沿用回测页的方向、杠杆和保证金率。勾选「配置空头条件」可单独设置开空和平空。空仓时若多空同时发出开仓信号则观望。持仓时只有满足退出条件才允许反手，止盈止损只平仓。止盈止损百分比按未乘杠杆的价格变化计算，空头盈利方向为价格下跌。
+
 ## 回测口径
 
 | 项目 | 实现 |
@@ -46,10 +59,11 @@ date,open,high,low,close
 
 - [index.html](index.html) 和 [styles.css](styles.css) 提供工作台界面。
 - [app.js](app.js) 负责导入、图表和报告。[binance.js](binance.js) 负责币安公开行情。
+- [studio.js](studio.js) 管理策略编辑、浏览器存储和预览。[strategies](strategies/) 存放内置策略和条件计算。
 - [engine.js](engine.js) 提供 `parseCsv(source)`、`demoBars()` 和 `run(bars, config)`，可独立用 Node.js 加载。
 - [开源项目与技能地图](OPEN_SOURCE.md) 包含工具选型、分市场的技术组合和平台扩展阶段。
 
-运行 `node --test tests/perpetual.test.js` 可核对资金费、反手、强平、手续费、下单门槛和现货兼容性。
+运行 `node --test tests/*.test.js` 可核对策略条件、止盈止损、资金费、反手、强平、手续费、下单门槛和现货兼容性。
 
 ## 发布和更新网站
 

@@ -159,3 +159,119 @@ td:nth-child(n+4), th:nth-child(n+4) { text-align: right; }
   .grid input[type=date] { padding-inline: 4px; }
   .brand { gap: 7px; }
 }
+
+/* 工作台导航 */
+.topbar nav { display: flex; align-self: stretch; gap: 22px; }
+.topbar nav a {
+  display: grid;
+  place-items: center;
+  padding: 0 5px;
+  color: var(--muted);
+  font-weight: 550;
+  border-bottom: 2px solid transparent;
+}
+.topbar a, .text-button { text-decoration: none; }
+.topbar nav a:hover, .topbar nav a[aria-current] { color: var(--accent); }
+.topbar nav a[aria-current] { border-bottom-color: var(--accent); }
+.text-button:hover:not(:disabled) { text-decoration: underline; }
+input[readonly] { opacity: .7; }
+#run-info, .card-description, .panel-heading h2, .market-strip, .preview { overflow-wrap: anywhere; }
+.studio { max-width: 1240px; }
+.studio .text-button { font-size: 13px; }
+.compact { width: auto; padding: 7px 18px; }
+.market-strip, .catalog-tools, .name-panel, .card-actions, .card-total {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.market-strip, .catalog-tools { justify-content: space-between; flex-wrap: wrap; }
+.market-strip { padding: 15px 20px; }
+.market-strip span, .storage-note, .card-params, .studio-stats span, .card-total span,
+.preview-total span, #preview-market, .stacked, .number-field { font-size: 12px; color: var(--muted); }
+.market-strip span { display: block; margin-top: 4px; }
+.catalog-tools { margin: 22px 0 15px; }
+.catalog-tools button { padding: 6px 14px; font-size: 13px; }
+#catalog-status { margin: 10px 0; color: var(--negative); }
+.catalog { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.empty-catalog { grid-column: 1 / -1; padding: 48px 12px; text-align: center; }
+.strategy-card { display: flex; flex-direction: column; padding: 19px; }
+.strategy-card h2 { font-size: 18px; }
+.strategy-card small { flex-shrink: 0; }
+.card-description { margin: 9px 0 7px; color: #c6cec9; font-size: 13px; line-height: 1.7; }
+.card-params { padding-bottom: 17px; font-variant-numeric: tabular-nums; }
+.card-total { margin-top: auto; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 14px; }
+.card-total strong, .preview-total strong { font: 600 25px/1.3 var(--mono); letter-spacing: -.04em; overflow-wrap: anywhere; }
+.sparkline, #preview-chart { width: 100%; display: block; margin: 7px 0; }
+.studio-stats { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.studio-stats strong { display: block; margin-top: 4px; font: 550 15px/1.5 var(--mono); }
+.card-actions { margin-top: 15px; padding-top: 12px; border-top: 1px solid var(--line); }
+.card-actions .secondary { margin-left: auto; }
+.remove { color: var(--negative); }
+
+/* 条件编辑器 */
+.builder { display: grid; grid-template-columns: minmax(0, 1fr) minmax(305px, 32%); gap: 18px; align-items: start; }
+.builder-fields { display: grid; min-width: 0; gap: 14px; }
+.builder .panel { padding: 19px 21px; }
+.stacked { flex: 1; display: grid; gap: 6px; min-width: 0; }
+.name-panel { align-items: end; }
+.name-panel .text-button { height: 36px; }
+#strategy-name { font-size: 15px; }
+.rule-panel .panel-heading select { width: auto; padding: 4px 10px; font-size: 12px; height: 32px; }
+.rules { display: grid; gap: 10px; margin: 15px 0 7px; }
+.rule { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; padding: 12px; border-radius: 8px; background: #1e2321; }
+.rule select { width: auto; max-width: 100%; font-size: 13px; }
+.rule select[name=indicator] { flex: 1 0 142px; }
+.rule select[name=operator] { min-width: 106px; }
+.number-field { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.number-field input[type=number] { width: 70px; }
+.remove-rule {
+  border: 0;
+  font-size: 22px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  width: 26px;
+  height: 34px;
+  line-height: 1;
+}
+.remove-rule:hover:not(:disabled) { color: var(--negative); }
+.risk-fields { margin-top: 13px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.risk-panel .source-hint { margin: 10px 0 0; }
+.preview { position: sticky; top: 15px; }
+#preview-market { margin: 8px 0 19px; }
+.preview-total { display: grid; gap: 4px; }
+.preview-total strong { font-size: 32px; }
+.preview .legend { padding: 0; margin-bottom: 15px; }
+.rule-summary { display: grid; gap: 8px; margin: 17px 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; }
+.rule-summary p:last-child { color: var(--muted); }
+.save-actions { display: grid; gap: 9px; }
+.preview small { display: block; margin-top: 12px; text-align: center; }
+@media (max-width: 1050px) {
+  .catalog { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rule { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) 30px; }
+  .rule select[name=indicator] { grid-column: 1 / 3; }
+  .remove-rule { grid-column: 3; grid-row: 1; }
+  .number-field input[type=number] { width: 100%; }
+  .rule > :nth-child(4):not(.remove-rule) { grid-column: 1; }
+}
+@media (max-width: 800px) {
+  .topbar { padding-top: 11px; flex-wrap: wrap; gap: 5px; }
+  .topbar nav { order: 3; width: 100%; justify-content: center; gap: 6px; }
+  .topbar nav a { height: 42px; flex: 1; }
+  .builder { grid-template-columns: minmax(0, 1fr); }
+  .preview { position: static; }
+}
+@media (max-width: 680px) {
+  .catalog { grid-template-columns: minmax(0, 1fr); }
+  .studio .page-heading { align-items: flex-start; flex-wrap: wrap; }
+  .studio .page-heading h1 { font-size: 28px; }
+  .studio .page-heading p { font-size: 13px; }
+  .builder .panel, .strategy-card { padding: 15px; }
+  .rule { padding: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)) 22px; gap: 8px; }
+  .rule select[name=operator] { min-width: 0; }
+  .risk-fields { gap: 6px; }
+  .risk-fields label { font-size: 11px; }
+}
+.short-settings label { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.short-settings input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.short-settings p { margin-bottom: 0; }

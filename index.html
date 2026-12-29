@@ -6,16 +6,26 @@
   <meta name="color-scheme" content="dark">
   <title>QuantForge · 量化研究工作台</title>
   <link rel="stylesheet" href="styles.css">
+  <script defer src="strategies/sma.js"></script>
+  <script defer src="strategies/breakout.js"></script>
+  <script defer src="strategies/hold.js"></script>
+  <script defer src="strategies/rules.js"></script>
   <script defer src="engine.js"></script>
+  <script defer src="studio.js"></script>
   <script defer src="binance.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong><span class="brand-divider"></span><span>量化研究工作台</span></div>
+    <nav aria-label="工作台">
+      <a href="#backtest">策略回测</a>
+      <a href="#center">策略中心</a>
+      <a href="#factory">策略工厂</a>
+    </nav>
     <span class="mode"><span></span>本地回测</span>
   </header>
-  <main>
+  <main id="backtest">
     <div class="page-heading">
       <div><h1>策略回测</h1><p>用币安日线测试策略，查看收益、回撤和交易成本。</p></div>
       <button type="button" id="export-report" class="button secondary" disabled>下载报告 <span aria-hidden="true">↓</span></button>
@@ -72,11 +82,8 @@
           <fieldset>
             <legend>策略</legend>
             <label class="sr-only" for="strategy">策略类型</label>
-            <select id="strategy">
-              <option value="sma">双均线趋势</option>
-              <option value="breakout">通道突破</option>
-              <option value="hold">买入持有</option>
-            </select>
+            <select id="strategy"></select>
+            <button type="button" id="edit-current" class="text-button" hidden>编辑策略</button>
             <p id="strategy-description" class="hint"></p>
             <div class="grid" id="period-settings">
               <label><span id="fast-label">快线周期</span><input type="number" id="fast" min="1" max="500" step="1" required></label>
@@ -143,17 +150,115 @@
         </section>
         <details class="panel assumptions"><summary>回测口径</summary>
           <div id="spot-method">
-            <p>趋势和突破策略在收盘生成信号，下一条行情的开盘成交。买入持有和基准在区间首日开盘建仓。手续费、滑点、仓位和每手单位数对策略与基准同样适用。单边滑点 3 bp 时，开盘价 100 的模拟买入价为 100.03，模拟卖出价为 99.97，手续费另计。</p>
+            <p>自定义、趋势和突破策略在收盘生成信号，下一条行情的开盘成交。买入持有和基准在区间首日开盘建仓。手续费、滑点、仓位和每手单位数对策略与基准同样适用。单边滑点 3 bp 时，开盘价 100 的模拟买入价为 100.03，模拟卖出价为 99.97，手续费另计。</p>
             <p>入场仓位按当时现金预算计算。每日按收盘价估值，期末持仓继续计入权益。回撤高点从初始资金开始。收益、费用和权益使用行情的计价单位。</p>
           </div>
           <div id="contract-method" hidden>
-            <p>USDT 本位永续合约按单向持仓模拟。均线和突破策略在收盘生成信号，次日开盘成交，反手时先平后开。基准在首日以 1 倍杠杆做多持有。</p>
+            <p>USDT 本位永续合约按单向持仓模拟。自定义、均线和突破策略在收盘生成信号，次日开盘成交，反手时先平后开。基准在首日以 1 倍杠杆做多持有。</p>
             <p>开仓预算含保证金和手续费。全仓模式下，账户全部余额支持当前仓位。资金费按结算时的持仓和标记价收付，正费率下多头支付、空头收取。UTC 零点资金费计入开盘交易前的仓位。</p>
             <p>日终按标记价估值。用固定维持保证金率和标记价日内高低点估算强平，假设日内极值先于日内资金费结算。触发后结束交易，按剩余余额记录后续权益。实际强平受风险档位、价格路径及清算费用影响。</p>
           </div>
         </details>
       </div>
     </div>
+  </main>
+  <main id="center" class="studio" hidden>
+    <div class="page-heading">
+      <div><h1>策略中心</h1><p>使用相同行情、资金和交易成本对比各策略。</p></div>
+      <button type="button" class="button primary compact" id="new-strategy">＋ 新建策略</button>
+    </div>
+    <div class="panel market-strip">
+      <div><strong id="center-market"></strong><span id="center-settings"></span></div>
+      <a class="text-button" href="#backtest">更换行情和参数 →</a>
+    </div>
+    <div class="catalog-tools">
+      <div class="chart-switch" role="group" aria-label="筛选策略">
+        <button type="button" data-scope="all" aria-pressed="true">全部</button>
+        <button type="button" data-scope="builtin" aria-pressed="false">内置策略</button>
+        <button type="button" data-scope="custom" aria-pressed="false">我的策略</button>
+      </div>
+      <span class="storage-note">自定义策略仅保存在当前浏览器</span>
+    </div>
+    <p class="status" id="catalog-status" role="status"></p>
+    <div id="catalog" class="catalog"></div>
+  </main>
+  <main id="factory" class="studio" hidden>
+    <div class="page-heading">
+      <div><h1>策略工厂</h1><p>组合每日收盘信号，下一交易日开盘模拟成交。</p></div>
+      <a class="text-button" href="#center">查看策略中心 →</a>
+    </div>
+    <form id="builder" class="builder" novalidate>
+      <div class="builder-fields">
+        <section class="panel name-panel">
+          <label class="stacked">策略名称
+            <input id="strategy-name" type="text" maxlength="40" autocomplete="off" required placeholder="例如，超跌反弹">
+          </label>
+          <button type="button" class="text-button" id="reset-draft">重新创建</button>
+        </section>
+        <section class="panel rule-panel" aria-labelledby="entry-title">
+          <div class="panel-heading">
+            <h2 id="entry-title" class="positive">买入条件</h2>
+            <select id="entry-match" aria-label="买入条件逻辑">
+              <option value="all">全部满足（且）</option>
+              <option value="any">任一满足（或）</option>
+            </select>
+          </div>
+          <div id="entry-rules" class="rules"></div>
+          <button type="button" id="add-entry" class="text-button">＋ 添加买入条件</button>
+        </section>
+        <section class="panel rule-panel" aria-labelledby="exit-title">
+          <div class="panel-heading">
+            <h2 id="exit-title" class="negative">卖出条件</h2>
+            <select id="exit-match" aria-label="卖出条件逻辑">
+              <option value="all">全部满足（且）</option>
+              <option value="any">任一满足（或）</option>
+            </select>
+          </div>
+          <div id="exit-rules" class="rules"></div>
+          <button type="button" id="add-exit" class="text-button">＋ 添加卖出条件</button>
+        </section>
+        <section class="panel short-settings" id="short-settings">
+          <label><input type="checkbox" id="enable-short"> 配置空头条件</label>
+          <p class="source-hint">开空和平空可单独配置。多空同时触发开仓时保持空仓。</p>
+        </section>
+        <section class="panel risk-panel">
+          <h2>仓位与退出</h2>
+          <div class="grid risk-fields">
+            <label><span id="budget-label">入场仓位（%）</span><input id="rule-exposure" type="number" min="0.0001" max="100" step="any" required></label>
+            <label>止盈（%）<input id="take-profit" type="number" min="0" step="any" placeholder="关闭"></label>
+            <label>止损（%）<input id="stop-loss" type="number" min="0" max="99.99" step="any" placeholder="关闭"></label>
+          </div>
+          <p class="source-hint">按收盘价相对开仓价的有利或不利变动判断。触发止盈或止损即发出平仓信号。留空或填 0 可关闭。</p>
+        </section>
+      </div>
+      <aside class="panel preview">
+        <div class="panel-heading">
+          <h2>回测预览</h2>
+          <a class="text-button" href="#backtest">更换行情 →</a>
+        </div>
+        <p id="preview-market"></p>
+        <div id="preview-result">
+          <div class="preview-total">
+            <span>累计收益</span>
+            <strong id="preview-return"></strong>
+          </div>
+          <canvas id="preview-chart" aria-label="策略和买入持有的净值曲线"></canvas>
+          <div class="legend">
+            <span class="legend-key">策略</span>
+            <span class="legend-key benchmark" id="preview-benchmark"></span>
+          </div>
+          <div id="preview-stats" class="studio-stats"></div>
+        </div>
+        <p id="preview-error" class="status error" role="status"></p>
+        <div class="rule-summary" id="rule-summary"></div>
+        <div class="save-actions">
+          <button class="button primary" type="submit" value="backtest">保存并回测 →</button>
+          <button class="button secondary" type="submit" value="center">保存到策略中心</button>
+        </div>
+        <p id="save-error" class="status error" role="alert"></p>
+        <small>自定义策略仅保存在当前浏览器</small>
+      </aside>
+    </form>
   </main>
   <footer class="site-footer">QuantForge by 张家乐</footer>
 </body>

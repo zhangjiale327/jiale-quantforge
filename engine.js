@@ -2,25 +2,14 @@
 
 const QuantEngine = (() => {
   const DAY = 86400000;
-  const VERSION = '0.3.0';
+  const VERSION = '0.4.0';
   const MAX_ROWS = 30000;
+  const inNode = typeof module !== 'undefined' && module.exports;
+  const rules = inNode ? require('./strategies/rules') : StrategyRules;
   const STRATEGIES = {
-    sma: {
-      label: '双均线趋势',
-      description: '快均线高于慢均线时持有，低于或等于时退出。',
-      fast: ['快线周期', 20],
-      slow: ['慢线周期', 60]
-    },
-    breakout: {
-      label: '通道突破',
-      description: '收盘突破此前 N 日最高价时买入，跌破此前 M 日最低价时退出。',
-      fast: ['退出通道', 20],
-      slow: ['入场通道', 55]
-    },
-    hold: {
-      label: '买入持有',
-      description: '区间首日开盘建仓，持有至区间结束。'
-    }
+    sma: inNode ? require('./strategies/sma') : SmaStrategy,
+    breakout: inNode ? require('./strategies/breakout') : BreakoutStrategy,
+    hold: inNode ? require('./strategies/hold') : HoldStrategy
   };
 
   function validDate(value) {
@@ -135,7 +124,8 @@ const QuantEngine = (() => {
 
   function checkConfig(config) {
     const { strategy, fast, slow, capital, fee, slippage, exposure, lot, start, end, periods } = config;
-    if (!Object.hasOwn(STRATEGIES, strategy)) throw new Error('请选择有效的策略。');
+    if (strategy === 'custom') rules.validate(config.definition);
+    else if (!Object.hasOwn(STRATEGIES, strategy)) throw new Error('请选择有效的策略。');
     if (!validDate(start) || !validDate(end) || start > end) throw new Error('请填写有效的起止日期。');
     if (!Number.isFinite(capital) || capital < 1 || capital > 1e12) {
       throw new Error('初始资金须在 1 至 1 万亿之间。');
@@ -167,47 +157,16 @@ const QuantEngine = (() => {
     } else if (config.market !== undefined && config.market !== 'spot') {
       throw new Error('不支持该市场类型。');
     }
-    if (strategy === 'hold') return;
+    if (strategy === 'custom') {
+      if (config.market === 'perpetual' && config.direction === 'short' && !config.definition.shortEntry) {
+        throw new Error('只做空模式需要在策略工厂配置空头条件。');
+      }
+      return;
+    }
+    if (!STRATEGIES[strategy].fast) return;
     if (![fast, slow].every(period => Number.isInteger(period) && period >= 1 && period <= 500) || fast >= slow) {
       throw new Error('策略周期须在 1 至 500 之间，较短周期须小于较长周期。');
     }
-  }
-
-  // 目标仓位用 1、0、-1 分别表示多头、空仓、空头。
-  function makeSignal(bars, config) {
-    const { strategy, fast, slow } = config;
-    const direction = config.market === 'perpetual' ? config.direction : 'long';
-    const allowLong = direction !== 'short';
-    const allowShort = direction !== 'long';
-    if (strategy === 'hold') return () => allowLong ? 1 : -1;
-    if (strategy === 'sma') {
-      const sums = [0];
-      for (const bar of bars) sums.push(sums[sums.length - 1] + bar.close);
-      return (i) => {
-        const end = i + 1;
-        if (end < slow) return 0;
-        const fastAverage = (sums[end] - sums[end - fast]) / fast;
-        const slowAverage = (sums[end] - sums[end - slow]) / slow;
-        if (allowLong && fastAverage > slowAverage) return 1;
-        if (allowShort && fastAverage < slowAverage) return -1;
-        return 0;
-      };
-    }
-    return (i, target) => {
-      if (i < slow) return 0;
-      let high = -Infinity, low = Infinity;
-      for (let j = i - 1; j >= i - slow; j--) {
-        high = Math.max(high, bars[j].high);
-        low = Math.min(low, bars[j].low);
-        if (j === i - fast) {
-          if (target === 1 && bars[i].close >= low) return 1;
-          if (target === -1 && bars[i].close <= high) return -1;
-        }
-      }
-      if (allowLong && bars[i].close > high) return 1;
-      if (allowShort && bars[i].close < low) return -1;
-      return 0;
-    };
   }
 
   function orderQuantity(budget, price, feeRate, lot, leverage = 1) {
@@ -384,23 +343,30 @@ const QuantEngine = (() => {
   }
 
   function run(bars, config) {
+    if (config.strategy === 'custom') config = { ...config, exposure: config.definition?.exposure };
     checkConfig(config);
     const first = bars.findIndex(bar => bar.date >= config.start);
     const second = bars[first + 1];
     if (first < 0 || !second || second.date > config.end) {
       throw new Error('所选区间内至少需要两条行情。');
     }
-    const algorithm = makeSignal(bars, config);
+    const preset = STRATEGIES[config.strategy];
+    const definition = preset ? preset.conditions?.(config) : config.definition;
+    const direction = config.market === 'perpetual' ? config.direction : 'long';
+    const signal = definition && rules.compile(bars, definition, direction);
     const perpetual = config.market === 'perpetual';
     const account = perpetual ? makePerpetualAccount(config) : makeAccount(config);
     const benchmark = perpetual ? makePerpetualAccount({ ...config, leverage: 1 }) : makeAccount(config);
     const curve = [];
     let peak = config.capital;
-    let target = config.strategy === 'hold' ? algorithm(first) : 0;
+    let target = 0;
+    if (preset?.buyAtStart) target = direction === 'short' ? -1 : 1;
+    let exitReason;
     for (let i = first; i < bars.length && bars[i].date <= config.end; i++) {
       const bar = bars[i];
       const signalDate = i > first ? bars[i - 1].date : null;
-      const order = config.strategy === 'hold' && i > first ? null : target;
+      const order = preset?.buyAtStart && i > first ? null : target;
+      const tradeCount = account.trades.length;
       let position, reference;
       if (perpetual) {
         position = account.step(bar, order, signalDate);
@@ -413,7 +379,25 @@ const QuantEngine = (() => {
       }
       peak = Math.max(peak, position.equity);
       curve.push({ date: bar.date, ...position, benchmark: reference.equity, drawdown: position.equity / peak - 1 });
-      target = algorithm(i, target);
+      if (!signal) continue;
+      const lastTrade = account.trades.at(-1);
+      if (exitReason && account.trades.length > tradeCount && !lastTrade.action?.startsWith('liquidate_')) {
+        lastTrade.exitReason = exitReason;
+      }
+      const side = Math.sign(position.units);
+      target = signal(i, preset ? target : side);
+      exitReason = undefined;
+      if (side && (definition.stopLoss || definition.takeProfit)) {
+        const change = side * (bar.close - lastTrade.price) / lastTrade.price * 100;
+        // 消除价格恰好落在百分比边界时的浮点舍入误差。
+        const tolerance = 1e-12;
+        if (definition.stopLoss && change < 0 && -change + tolerance >= definition.stopLoss) {
+          exitReason = 'stopLoss';
+        } else if (definition.takeProfit && change > 0 && change + tolerance >= definition.takeProfit) {
+          exitReason = 'takeProfit';
+        }
+        if (exitReason) target = 0;
+      }
     }
     const metrics = summarize(curve, account.trades, config.capital, config.periods, 'equity');
     const baseline = summarize(curve, benchmark.trades, config.capital, config.periods, 'benchmark');

@@ -138,20 +138,37 @@ async function loadBinance() {
   }
 }
 
+function presetDescription(id) {
+  if (byId('binance-market').value === 'spot') return strategyPresets[id].description;
+  return strategyPresets[id].contractDescription(byId('direction').value);
+}
+
 function updateDescription() {
-  const strategy = byId('strategy').value;
-  const direction = byId('direction').value;
-  const descriptions = {
-    sma: '快线高于慢线时看多，低于时看空，相等时平仓。',
-    breakout: '突破长通道时顺势开仓，反向突破短通道时退出。',
-    hold: direction === 'short' ? '首日开空并持有。' : '首日开多并持有。'
-  };
-  byId('strategy-description').textContent = byId('binance-market').value === 'perpetual'
-    ? descriptions[strategy] : strategyPresets[strategy].description;
+  const id = byId('strategy').value;
+  const definition = studio.get(id);
+  byId('strategy-description').textContent = definition
+    ? `${studio.describe(definition)}${studio.riskSummary(definition)}`
+    : presetDescription(id);
+}
+
+function builtInExposure() {
+  const field = byId('exposure');
+  return field.readOnly ? Number(field.dataset.previous) : field.valueAsNumber;
 }
 
 function updateStrategy() {
-  const preset = strategyPresets[byId('strategy').value];
+  const id = byId('strategy').value;
+  const definition = studio.get(id);
+  const preset = strategyPresets[id] ?? {};
+  const exposure = byId('exposure');
+  if (definition) {
+    if (!exposure.readOnly) exposure.dataset.previous = exposure.value;
+    exposure.value = definition.exposure;
+  } else if (exposure.readOnly) {
+    exposure.value = exposure.dataset.previous;
+  }
+  exposure.readOnly = !!definition;
+  byId('edit-current').hidden = !definition;
   updateDescription();
   byId('period-settings').hidden = !preset.fast;
   for (const id of ['fast', 'slow']) {
@@ -163,22 +180,36 @@ function updateStrategy() {
   }
 }
 
+function marketSettings() {
+  const settings = { start: byId('start').value, end: byId('end').value };
+  for (const id of ['capital', 'fee', 'slippage', 'lot', 'periods']) {
+    settings[id] = byId(id).valueAsNumber;
+  }
+  settings.market = dataset.market;
+  if (settings.market === 'perpetual') {
+    settings.direction = byId('direction').value;
+    settings.leverage = byId('leverage').valueAsNumber;
+    settings.maintenanceRate = byId('maintenanceRate').valueAsNumber;
+    settings.minQty = dataset.minQty ?? 0;
+    settings.minNotional = dataset.minNotional ?? 0;
+  }
+  return settings;
+}
+
 function runBacktest() {
-  const values = Object.fromEntries(['strategy', 'start', 'end'].map(id => [id, byId(id).value]));
-  const numbers = Object.fromEntries(
-    ['fast', 'slow', 'capital', 'fee', 'slippage', 'exposure', 'lot', 'periods']
-      .map(id => [id, byId(id).disabled ? null : byId(id).valueAsNumber])
-  );
+  const id = byId('strategy').value;
+  const definition = studio.get(id);
+  const settings = { ...marketSettings(), exposure: byId('exposure').valueAsNumber };
+  if (definition) {
+    settings.strategy = 'custom';
+    settings.definition = definition;
+  } else {
+    settings.strategy = id;
+    settings.fast = byId('fast').disabled ? null : byId('fast').valueAsNumber;
+    settings.slow = byId('slow').disabled ? null : byId('slow').valueAsNumber;
+  }
   try {
-    const config = { market: dataset.market, ...values, ...numbers };
-    if (dataset.market === 'perpetual') {
-      config.direction = byId('direction').value;
-      config.leverage = byId('leverage').valueAsNumber;
-      config.maintenanceRate = byId('maintenanceRate').valueAsNumber;
-      config.minQty = dataset.minQty ?? 0;
-      config.minNotional = dataset.minNotional ?? 0;
-    }
-    result = { dataset: { ...dataset }, ...QuantEngine.run(bars, config) };
+    result = { dataset: { ...dataset }, ...QuantEngine.run(bars, settings) };
     selectedPoint = null;
     tradePage = 0;
     renderResult();
@@ -189,6 +220,7 @@ function runBacktest() {
     byId('export-trades').disabled = true;
     byId('run-info').textContent = '设置有误，以下为上次回测结果。';
   }
+  studio.refresh();
 }
 
 function setMetric(id, value, formatter, colored = false) {
@@ -253,7 +285,8 @@ function renderTrades() {
   for (const trade of page) {
     const row = body.insertRow();
     const action = trade.action ? actionLabels[trade.action] : trade.side === 'buy' ? '买入' : '卖出';
-    const values = [trade.date, trade.signalDate || '—', action,
+    const reason = { stopLoss: '止损', takeProfit: '止盈' }[trade.exitReason] ?? '';
+    const values = [trade.date, trade.signalDate || '—', reason + action,
       priceFormat.format(trade.price), quantityFormat.format(trade.units), priceFormat.format(trade.commission)];
     for (const value of values) row.insertCell().textContent = value;
     row.cells[2].className = trade.side === 'buy' && !trade.action?.startsWith('liquidate_') ? 'positive' : 'negative';
@@ -470,6 +503,7 @@ byId('export-report').addEventListener('click', () => {
 byId('export-trades').addEventListener('click', () => {
   const fields = ['date', 'signalDate', 'side', 'price', 'units', 'commission', 'cash'];
   if (result.config.market === 'perpetual') fields.push('action', 'realizedPnl');
+  if (result.config.definition) fields.push('exitReason');
   const records = result.trades.map(trade => fields.map(field => trade[field]).join(','));
   download([fields.join(','), ...records].join('\r\n'), 'text/csv', 'csv');
 });
@@ -519,5 +553,7 @@ byId('binance-end').value = previousDay;
 byId('binance-start').max = previousDay;
 byId('binance-end').max = previousDay;
 
+const studio = createStrategyStudio();
 updateStrategy();
 showDemo();
+studio.start();
