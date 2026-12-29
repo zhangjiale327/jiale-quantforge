@@ -58,19 +58,19 @@ date,open,high,low,close
 本地仓库的 origin 指向 GitHub 上的 `zhangjiale327/jiale-quantforge`。首次推送时，在本项目目录执行以下命令。
 
 ```sh
-git push -u origin master
+git push -u origin main
 ```
 
-更新时提交改动并推送到 `master`。启用下面任一发布方式后，托管服务会自动部署新的提交。
+更新时提交改动并推送到 `main`。启用下面任一发布方式后，托管服务会自动部署新的提交。
 
 ### 公开源码仓库与公开网站
 
-把项目推到自己的 GitHub 仓库，默认分支使用 `master`。在 **Settings → Pages → Build and deployment** 将 Source 选为 **GitHub Actions**。在 **Settings → Secrets and variables → Actions → Variables** 新增仓库变量 `PUBLISH_GITHUB_PAGES`，值为 `true`。在 **Actions → Deploy QuantForge to GitHub Pages** 运行一次部署。之后每次推送到 `master` 都会自动更新，站点地址可在 **Settings → Pages** 查看。
+把项目推到自己的 GitHub 仓库，默认分支使用 `main`。在 **Settings → Pages → Build and deployment** 将 Source 选为 **GitHub Actions**。在 **Settings → Secrets and variables → Actions → Variables** 新增仓库变量 `PUBLISH_GITHUB_PAGES`，值为 `true`。在 **Actions → Deploy QuantForge to GitHub Pages** 运行一次部署。之后每次推送到 `main` 都会自动更新，站点地址可在 **Settings → Pages** 查看。
 
 [GitHub Pages 发布来源说明](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 ### 私有源码仓库与公开网站
 
-在 **Cloudflare Pages** 中连接自己的私有 GitHub 仓库。生产分支填写 `master`，构建命令填写 `sh scripts/build-site.sh`，输出目录填写 `dist`。首次部署后会得到一个公开的 `pages.dev` 地址。以后推送到 `master` 会自动更新生产站点。访客通过浏览器访问站点，源仓库按 GitHub 的私有权限管理。当前回测逻辑作为浏览器 JavaScript 随网站交付。
+在 **Cloudflare Pages** 中连接自己的私有 GitHub 仓库。生产分支填写 `main`，构建命令填写 `sh scripts/build-site.sh`，输出目录填写 `dist`。首次部署后会得到一个公开的 `pages.dev` 地址。以后推送到 `main` 会自动更新生产站点。访客通过浏览器访问站点，源仓库按 GitHub 的私有权限管理。当前回测逻辑作为浏览器 JavaScript 随网站交付。
 
 [Cloudflare Pages Git 集成说明](https://developers.cloudflare.com/pages/configuration/git-integration/)
