@@ -214,15 +214,17 @@ const QuantEngine = (() => {
     };
   }
 
-  function makePerpetualAccount(config) {
+  function makePerpetualAccount(config, prior) {
     const { capital, exposure, lot, leverage, minQty = 0, minNotional = 0 } = config;
     const feeRate = config.fee / 10000;
     const slipRate = config.slippage / 10000;
     const maintenance = config.maintenanceRate / 100;
     const trades = [];
     const settlements = [];
-    let cash = capital, units = 0, entryPrice = 0;
-    let liquidated = false;
+    let cash = prior?.walletBalance ?? capital;
+    let units = prior?.units ?? 0;
+    let entryPrice = prior?.entryPrice ?? 0;
+    let liquidated = prior?.liquidated ?? false;
     let skippedEntries = 0;
 
     function equityAt(mark) {
@@ -268,6 +270,28 @@ const QuantEngine = (() => {
       settlements.push({ ...event, units, income });
     }
 
+    function rebalance(date, signalDate, price, target) {
+      if (liquidated || target === null || target === Math.sign(units)) return;
+      if (units) fill(date, signalDate, price, 0);
+      if (target && cash > 0) fill(date, signalDate, price, target);
+    }
+
+    // 模拟盘仅按本次观察到的成交价和标记价处理，避免把历史开盘价用作实时成交价。
+    function observe(quote, target) {
+      const { time, price, mark, funding, signalDate } = quote;
+      const date = new Date(time).toISOString().slice(0, 10);
+      for (const event of funding) {
+        settle(event);
+        checkMargin({ date: new Date(event.time).toISOString().slice(0, 10) }, event.price);
+      }
+      checkMargin({ date }, mark);
+      rebalance(date, signalDate, price, target);
+      checkMargin({ date }, mark);
+      const equity = equityAt(mark);
+      if (!Number.isFinite(equity)) throw new Error('合约权益超出计算范围。');
+      return { equity, units, entryPrice: units ? entryPrice : 0, walletBalance: cash, liquidated };
+    }
+
     function step(bar, target, signalDate) {
       const { mark, funding } = bar;
       if (!mark || ![mark.open, mark.high, mark.low, mark.close].every(value => Number.isFinite(value) && value > 0)
@@ -289,10 +313,7 @@ const QuantEngine = (() => {
         if (event.time < atOpen) settle(event);
       }
       checkMargin(bar, mark.open);
-      if (!liquidated && target !== null && target !== Math.sign(units)) {
-        if (units) fill(bar.date, signalDate, bar.open, 0);
-        if (target && cash > 0) fill(bar.date, signalDate, bar.open, target);
-      }
+      rebalance(bar.date, signalDate, bar.open, target);
       checkMargin(bar, mark.open);
       checkMargin(bar, units > 0 ? mark.low : mark.high, true);
       for (const event of funding) {
@@ -313,7 +334,7 @@ const QuantEngine = (() => {
         skippedEntries
       };
     }
-    return { step, stats, trades, settlements };
+    return { step, observe, stats, trades, settlements };
   }
 
   function summarize(curve, trades, capital, periods, key) {
@@ -340,6 +361,14 @@ const QuantEngine = (() => {
       fees: trades.reduce((total, trade) => total + trade.commission, 0),
       finalEquity: previous
     };
+  }
+
+  function riskExit(definition, side, close, entryPrice) {
+    if (!side || (!definition.stopLoss && !definition.takeProfit)) return;
+    const change = side * (close - entryPrice) / entryPrice * 100;
+    const tolerance = 1e-12;
+    if (definition.stopLoss && change < 0 && -change + tolerance >= definition.stopLoss) return 'stopLoss';
+    if (definition.takeProfit && change > 0 && change + tolerance >= definition.takeProfit) return 'takeProfit';
   }
 
   function run(bars, config) {
@@ -386,18 +415,8 @@ const QuantEngine = (() => {
       }
       const side = Math.sign(position.units);
       target = signal(i, preset ? target : side);
-      exitReason = undefined;
-      if (side && (definition.stopLoss || definition.takeProfit)) {
-        const change = side * (bar.close - lastTrade.price) / lastTrade.price * 100;
-        // 消除价格恰好落在百分比边界时的浮点舍入误差。
-        const tolerance = 1e-12;
-        if (definition.stopLoss && change < 0 && -change + tolerance >= definition.stopLoss) {
-          exitReason = 'stopLoss';
-        } else if (definition.takeProfit && change > 0 && change + tolerance >= definition.takeProfit) {
-          exitReason = 'takeProfit';
-        }
-        if (exitReason) target = 0;
-      }
+      exitReason = riskExit(definition, side, bar.close, lastTrade?.price);
+      if (exitReason) target = 0;
     }
     const metrics = summarize(curve, account.trades, config.capital, config.periods, 'equity');
     const baseline = summarize(curve, benchmark.trades, config.capital, config.periods, 'benchmark');
@@ -414,7 +433,48 @@ const QuantEngine = (() => {
     return result;
   }
 
-  return { STRATEGIES, parseCsv, demoBars, run };
+  function dailySignal(bars, config, previous) {
+    checkConfig(config);
+    const { strategy, fast, slow } = config;
+    if (STRATEGIES[strategy]?.fast && bars.length < slow + Number(strategy === 'breakout')) {
+      throw new Error('已收盘日线不足，无法计算策略信号。');
+    }
+    const last = bars.at(-1);
+    const preset = STRATEGIES[strategy];
+    const definition = preset ? preset.conditions?.(config) : config.definition;
+    const signal = { date: last.date, close: last.close };
+    if (preset?.buyAtStart) return { ...signal, target: config.direction === 'short' ? -1 : 1 };
+    const side = Math.sign(previous?.account.units ?? 0);
+    const evaluate = rules.compile(bars, definition, config.direction);
+    const current = preset ? previous?.signal.target ?? 0 : side;
+    const exitReason = riskExit(definition, side, last.close, previous?.account.entryPrice);
+    signal.target = exitReason ? 0 : evaluate(bars.length - 1, current);
+    if (strategy === 'custom') {
+      signal.name = definition.name;
+      signal.exitReason = exitReason;
+      if (signal.target !== current && !exitReason) {
+        const group = signal.target === 1 ? definition.entry : signal.target === -1 ? definition.shortEntry :
+          current === 1 ? definition.exit : definition.shortExit;
+        signal.conditions = rules.describeGroup(group);
+      }
+    }
+    if (strategy === 'sma') {
+      const mean = length => bars.slice(-length).reduce((sum, bar) => sum + bar.close, 0) / length;
+      signal.fastMA = mean(fast);
+      signal.slowMA = mean(slow);
+    }
+    if (strategy === 'breakout') {
+      const channel = length => {
+        const prior = bars.slice(-length - 1, -1);
+        return { low: Math.min(...prior.map(bar => bar.low)), high: Math.max(...prior.map(bar => bar.high)) };
+      };
+      signal.entryChannel = channel(slow);
+      signal.exitChannel = channel(fast);
+    }
+    return signal;
+  }
+
+  return { STRATEGIES, parseCsv, demoBars, run, dailySignal, makePerpetualAccount, checkConfig };
 })();
 
 if (typeof module !== 'undefined') module.exports = QuantEngine;

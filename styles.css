@@ -41,8 +41,7 @@ small, .hint, .method { color: var(--muted); font-size: 12px; }
 .brand-mark i:nth-child(2) { height: 11px; }
 .brand-mark i:nth-child(3) { height: 15px; }
 .brand-divider { height: 16px; border-left: 1px solid var(--line); }
-.mode { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.mode span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.robot-link { font-size: 13px; color: var(--accent); white-space: nowrap; }
 
 .site-footer { padding: 0 20px 24px; text-align: center; font-size: 12px; color: var(--muted); }
 

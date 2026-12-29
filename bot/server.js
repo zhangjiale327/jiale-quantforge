@@ -1,0 +1,149 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { initialState, scan, validate } = require('./robot.js');
+const { makeChannels, notificationText } = require('./notify.js');
+
+const root = path.resolve(__dirname, '..');
+const dataDir = path.join(root, '.quantforge');
+const stateFile = path.join(dataDir, 'paper.json');
+const envFile = path.join(root, '.env');
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+const channels = makeChannels(process.env);
+const port = 8768;
+const host = '127.0.0.1:' + port;
+const origin = 'http://' + host;
+const staticFiles = new Set([
+  'index.html', 'app.js', 'binance.js', 'engine.js', 'styles.css',
+  'robot.html', 'robot-ui.js', 'robot.css', 'studio.js',
+  'strategies/rules.js', 'strategies/sma.js', 'strategies/breakout.js', 'strategies/hold.js'
+]);
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
+const interval = 60000;
+let state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : initialState();
+validate(state.settings);
+let busy = false;
+let nextScan = 0;
+
+function save(updated) {
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(stateFile + '.tmp', JSON.stringify(updated), { mode: 0o600 });
+  fs.renameSync(stateFile + '.tmp', stateFile);
+  state = updated;
+}
+
+async function tick() {
+  if (busy || !state.running) return;
+  busy = true;
+  nextScan = Date.now() + interval;
+  try {
+    const updated = await scan(state);
+    if (!state.running) return;
+    const events = updated.events.filter(event => !state.events.includes(event));
+    save(updated);
+    if (!events.length || !channels.length) return;
+
+    const outcomes = await Promise.allSettled(channels.map(channel => channel.send(notificationText(events))));
+    const delivery = outcomes.map((outcome, index) => ({
+      name: channels[index].name, sent: outcome.status === 'fulfilled'
+    }));
+    save({
+      ...state,
+      events: state.events.map(event => events.includes(event) ? { ...event, delivery } : event)
+    });
+  } catch (error) {
+    if (state.running) save({ ...state, errors: { 行情: error.message }, lastScan: Date.now() });
+  } finally {
+    busy = false;
+  }
+}
+
+function runTick() {
+  tick().catch(() => {
+    state = { ...state, running: false, errors: { 服务: '保存模拟账本失败，已停止轮询。请检查目录写权限和磁盘空间。' } };
+    console.error(state.errors.服务);
+  });
+}
+
+function start(settings) {
+  if (state.running || busy) throw new Error('当前轮询尚未停止。');
+  const config = validate(settings);
+  const changed = Object.keys(config).some(key =>
+    key !== 'threshold' && JSON.stringify(config[key]) !== JSON.stringify(state.settings[key]));
+  if (changed && fs.existsSync(stateFile)) {
+    fs.copyFileSync(stateFile, path.join(dataDir, 'paper-' + Date.now() + '.json'), fs.constants.COPYFILE_EXCL);
+  }
+  const next = changed ? initialState(config) : { ...state, settings: config };
+  save({ ...next, running: true, errors: {} });
+  runTick();
+}
+
+function status() {
+  return { ...state, busy, nextScan: state.running ? nextScan : null, channels: channels.map(channel => channel.name) };
+}
+
+function json(response, code, value) {
+  response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(value));
+}
+
+async function handle(request, response) {
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('X-Frame-Options', 'DENY');
+  if (request.headers.host !== host) return json(response, 403, { error: '请通过本机服务地址访问。' });
+  const pathname = request.url.split('?')[0];
+  if (request.method === 'GET') {
+    if (pathname === '/api/robot') return json(response, 200, status());
+    if (pathname === '/api/robot/context') {
+      const { running, settings, lastScan, positions, errors, events } = state;
+      return json(response, 200, {
+        mode: 'paper', market: 'binance-usdt-perpetual', interval: '1d',
+        running, settings, lastScan, positions, errors, events: events.slice(0, 20)
+      });
+    }
+    const file = pathname === '/' ? 'robot.html' : pathname.slice(1);
+    if (staticFiles.has(file)) {
+      const body = fs.readFileSync(path.join(root, file));
+      response.writeHead(200, { 'Content-Type': types[path.extname(file)] + '; charset=utf-8' });
+      response.end(body);
+      return;
+    }
+  }
+  if (request.method === 'POST') {
+    if (request.headers.origin !== origin || request.headers['content-type'] !== 'application/json') {
+      return json(response, 403, { error: '仅支持本机控制台操作。' });
+    }
+    const buffers = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 16384) return json(response, 413, { error: '配置过长。' });
+      buffers.push(chunk);
+    }
+    if (pathname === '/api/robot/start') {
+      start(JSON.parse(Buffer.concat(buffers).toString('utf8')));
+      return json(response, 200, status());
+    }
+    if (pathname === '/api/robot/pause') {
+      save({ ...state, running: false });
+      return json(response, 200, status());
+    }
+  }
+  json(response, 404, { error: '未找到资源。' });
+}
+
+http.createServer((request, response) => {
+  handle(request, response).catch(error => {
+    const message = error.code || error instanceof SyntaxError ? '请求或账本保存失败。' : error.message;
+    json(response, 400, { error: message });
+  });
+}).listen(port, '127.0.0.1', () => {
+  console.log('QuantForge 模拟机器人 ' + origin);
+  if (state.running) runTick();
+  setInterval(() => {
+    if (state.running && Date.now() >= nextScan) runTick();
+  }, 1000);
+});

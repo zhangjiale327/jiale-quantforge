@@ -1,6 +1,7 @@
 'use strict';
 
 const BinanceMarket = (() => {
+  const engine = typeof module === 'undefined' ? QuantEngine : require('./engine.js');
   const spotEndpoint = 'https://data-api.binance.vision/api/v3/';
   const futuresEndpoint = 'https://fapi.binance.com/fapi/v1/';
   const hour = 3600000;
@@ -65,7 +66,7 @@ const BinanceMarket = (() => {
       }
     }
     if (csv.length < 3) throw new Error('该区间的币安日线不足两条，请选择其他日期。');
-    const bars = QuantEngine.parseCsv(csv.join('\n'));
+    const bars = engine.parseCsv(csv.join('\n'));
     for (let i = 1; i < bars.length; i++) {
       if (Date.parse(bars[i].date) - Date.parse(bars[i - 1].date) !== day) {
         throw new Error(`币安日线在 ${bars[i - 1].date} 后有缺口，无法准确回测。`);
@@ -129,6 +130,20 @@ const BinanceMarket = (() => {
     return { events, fundingPriceFallbacks };
   }
 
+  function tradingRules(product, perpetual) {
+    const filters = product.filters || [];
+    const lot = filters.find(filter => filter.filterType === 'LOT_SIZE');
+    const quantityStep = Number(lot?.stepSize);
+    const minQty = Number(lot?.minQty);
+    const notional = filters.find(filter => ['MIN_NOTIONAL', 'NOTIONAL'].includes(filter.filterType));
+    const minNotional = Number(notional?.notional ?? notional?.minNotional ?? 0);
+    if (!Number.isFinite(quantityStep) || quantityStep <= 0 ||
+        (perpetual && (!Number.isFinite(minQty) || minQty <= 0 || !Number.isFinite(minNotional) || minNotional <= 0))) {
+      throw new Error('币安未返回有效的下单数量或金额限制。');
+    }
+    return { lot: quantityStep, minQty, minNotional };
+  }
+
   async function load({ symbol, start, end, signal, market = 'spot' }) {
     if (!['spot', 'perpetual'].includes(market)) throw new Error('请选择现货或 USDT 本位永续合约。');
     const perpetual = market === 'perpetual';
@@ -151,16 +166,7 @@ const BinanceMarket = (() => {
     } else if (!product?.isSpotTradingAllowed) {
       throw new Error('找不到该币安现货交易对。');
     }
-    const filters = product.filters || [];
-    const lot = filters.find(filter => filter.filterType === 'LOT_SIZE');
-    const quantityStep = Number(lot?.stepSize);
-    const minQty = Number(lot?.minQty);
-    const notional = filters.find(filter => ['MIN_NOTIONAL', 'NOTIONAL'].includes(filter.filterType));
-    const minNotional = Number(notional?.notional ?? notional?.minNotional ?? 0);
-    if (!Number.isFinite(quantityStep) || quantityStep <= 0 ||
-        (perpetual && (!Number.isFinite(minQty) || minQty <= 0 || !Number.isFinite(minNotional) || minNotional <= 0))) {
-      throw new Error('币安未返回有效的下单数量或金额限制。');
-    }
+    const { lot: quantityStep, minQty, minNotional } = tradingRules(product, perpetual);
 
     const until = endTime + day;
     const bars = await dailyBars(request, 'klines', pair, startTime - warmupDays * day, until);
@@ -194,5 +200,59 @@ const BinanceMarket = (() => {
     };
   }
 
-  return { load, lastClosedDay };
+  // 交易规则按小时刷新，日线仅在 UTC 日线收盘后更新。
+  let futuresInfo;
+  let refreshAfter = 0;
+  async function futuresFeed(signal) {
+    const request = (path, params = {}) => get(futuresEndpoint, path, params, signal);
+    const { serverTime: now } = await request('time');
+    if (!futuresInfo || now >= refreshAfter) {
+      futuresInfo = await request('exchangeInfo');
+      refreshAfter = now + hour;
+    }
+    if (!Number.isSafeInteger(now) || Math.abs(now - Date.now()) > 90000) {
+      throw new Error('本机时间与币安时间偏差过大，请校对系统时间。');
+    }
+    const midnight = Math.floor(now / day) * day;
+    const lastDay = dateString(midnight - day);
+    async function snapshot(symbol, previous) {
+      const product = futuresInfo.symbols.find(item => item.symbol === symbol);
+      if (!product || product.contractType !== 'PERPETUAL' || product.marginAsset !== 'USDT' ||
+          product.quoteAsset !== 'USDT' || product.status !== 'TRADING') {
+        throw new Error('当前没有可交易的 USDT 本位永续合约。');
+      }
+      const rules = tradingRules(product, true);
+      const bars = previous?.signal.date === lastDay ? null :
+        await dailyBars(request, 'klines', symbol, midnight - 1000 * day, midnight);
+      if (bars && bars.at(-1).date !== lastDay) throw new Error('最近一根日线尚未完整返回。');
+      const [ticker, premium] = await Promise.all([
+        request('ticker/24hr', { symbol }), request('premiumIndex', { symbol })
+      ]);
+      const price = Number(ticker.lastPrice);
+      const mark = Number(premium.markPrice);
+      const changePct = Number(ticker.priceChangePercent);
+      if (ticker.symbol !== symbol || premium.symbol !== symbol || !Number.isFinite(changePct) ||
+          ![price, mark].every(value => Number.isFinite(value) && value > 0) ||
+          ![ticker.closeTime, premium.time].every(time => Math.abs(now - time) < 120000)) {
+        throw new Error('币安实时行情缺失或已过期。');
+      }
+      const funding = [];
+      if (previous?.account.units && previous.nextFundingTime <= now) {
+        const from = previous.nextFundingTime;
+        const history = await fundingHistory(request, symbol, from, now + 1, product.onboardDate);
+        funding.push(...history.events);
+        if (funding[0].time > from + 60000) throw new Error('资金费记录缺失，等待币安更新。');
+      }
+      const nextFundingTime = premium.nextFundingTime;
+      if (!Number.isSafeInteger(nextFundingTime) || nextFundingTime <= now) {
+        throw new Error('币安正在更新资金费结算时间，请稍后重试。');
+      }
+      return { symbol, time: now, price, mark, changePct, nextFundingTime, funding, bars, rules };
+    }
+    return snapshot;
+  }
+
+  return { load, lastClosedDay, futuresFeed };
 })();
+
+if (typeof module !== 'undefined') module.exports = BinanceMarket;

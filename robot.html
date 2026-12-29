@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>模拟机器人 · QuantForge</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="robot.css">
+  <script defer src="strategies/rules.js"></script>
+  <script defer src="robot-ui.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong></div>
+    <a href="index.html">策略回测 →</a>
+  </header>
+  <main>
+    <div class="page-heading">
+      <div><h1>模拟机器人</h1><p>币安 USDT 永续合约 · 每分钟检查行情 · 按 UTC 日线生成信号</p></div>
+      <strong id="state" role="status">连接中</strong>
+    </div>
+    <div id="offline" class="panel" hidden>
+      <h2>启动本机机器人</h2>
+      <p>在 QuantForge 项目目录用 Node.js 22 或以上版本执行 <code>node bot/server.js</code>，然后进入本机控制台。机器人运行期间请保持服务在线。</p>
+      <a class="button primary" href="http://127.0.0.1:8768/">进入本机控制台 →</a>
+    </div>
+    <div class="workspace" id="dashboard" hidden>
+      <section class="panel controls">
+        <h2>监控设置</h2>
+        <form id="settings">
+          <fieldset id="inputs">
+            <label class="source-field">合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="320" spellcheck="false"></label>
+            <label class="source-field">24 小时涨跌提醒（±%）<input name="threshold" type="number" min="0.01" max="1000" step="any" required></label>
+            <label class="source-field">日线策略
+              <select name="strategy">
+                <option value="sma">双均线趋势</option>
+                <option value="breakout">通道突破</option>
+                <option value="hold">开仓持有</option>
+              </select>
+            </label>
+            <p class="source-hint"><a href="index.html#factory">从策略工厂创建</a> · 保存后可在此选用</p>
+            <p class="source-hint" id="custom-summary" hidden></p>
+            <div id="periods" class="grid settings-row">
+              <label><span id="short-period">快线周期</span><input name="fast" type="number" min="1" max="499" required></label>
+              <label><span id="long-period">慢线周期</span><input name="slow" type="number" min="2" max="500" required></label>
+            </div>
+            <div class="grid settings-row">
+              <label>交易方向<select name="direction">
+                <option value="both">多空切换</option><option value="long">只做多</option><option value="short">只做空</option>
+              </select></label>
+              <label>模拟杠杆<input name="leverage" type="number" min="1" max="125" required></label>
+              <label>单币资金（USDT）<input name="capital" type="number" min="1" max="1000000000000" step="any" required></label>
+              <label>保证金预算（%）<input name="exposure" type="number" min="0.0001" max="100" step="any" required></label>
+            </div>
+            <details class="method">
+              <summary>模拟成交参数</summary>
+              <div class="grid settings-row">
+                <label>手续费（bp）<input name="fee" type="number" min="0" max="1000" step="any" required></label>
+                <label>滑点（bp）<input name="slippage" type="number" min="0" max="1000" step="any" required></label>
+              </div>
+              <label class="source-field">维持保证金率（%）<input name="maintenanceRate" type="number" min="0.0001" max="99.99" step="any" required></label>
+            </details>
+          </fieldset>
+          <p id="account-change" class="hint" hidden>币种或模拟参数已改变。启动时会归档原账本并创建新账本。</p>
+          <button id="toggle" type="submit" class="button primary">启动模拟盘</button>
+          <p role="alert" class="status error" id="problem"></p>
+        </form>
+        <div class="channels">
+          <h2>通知渠道</h2>
+          <p id="channels"></p>
+          <details class="method">
+            <summary>接入钉钉或 QQ 群</summary>
+            <p>在本机项目目录复制 <code>.env.example</code> 为 <code>.env</code>。钉钉填写群机器人 Webhook 和加签密钥，QQ 群填写 OneBot v11 网关、令牌和群号。保存后重启本机服务。</p>
+          </details>
+        </div>
+      </section>
+      <div class="results">
+        <section class="panel">
+          <div class="panel-heading"><div><h2>行情与持仓</h2><p id="last-scan"></p></div><span class="simulated">模拟盘</span></div>
+          <p id="feed-error" class="negative" role="alert" hidden></p>
+          <div class="table-wrapper">
+            <table>
+              <thead><tr><th>永续合约</th><th>最新价</th><th>24h 涨跌</th><th>日线信号</th><th>模拟持仓</th><th>权益（USDT）</th></tr></thead>
+              <tbody id="positions"></tbody>
+            </table>
+          </div>
+          <div id="reasons"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-heading">
+            <div><h2>告警与成交</h2><p>按本机时间显示，最新事件在前。</p></div>
+            <select id="filter" aria-label="筛选事件">
+              <option value="all">全部事件</option>
+              <option value="move">涨跌提醒</option>
+              <option value="signal">策略信号</option>
+              <option value="paper">模拟成交与风控</option>
+            </select>
+          </div>
+          <ol id="events"></ol>
+          <button id="more" type="button" class="text-button" hidden>显示更多</button>
+        </section>
+        <details class="panel assumptions">
+          <summary>信号与模拟规则</summary>
+          <p>首次运行根据最近一根已收盘日线判断方向，以当前行情计入模拟成交。之后每个 UTC 交易日最多处理一次新信号。开仓持有在多空切换模式下默认做多。</p>
+          <p>每个币种使用独立虚拟资金，按实际资金费记录结算。强平按轮询到的标记价及结算价估算，可能遗漏两次轮询间的波动。强平后该币种停止开仓。</p>
+          <p>涨跌幅取交易所滚动 24 小时数据。首次超出阈值时提醒一次，回落至阈值内后重新启用。暂停时保留模拟仓位，恢复时补算资金费，按最新行情继续。</p>
+        </details>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
