@@ -63,3 +63,36 @@ td:first-child { font-weight: 650; }
   .assistant { padding: 12px; }
   #examples button { padding: 5px 7px; }
 }
+
+#decision-list { margin: 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; }
+#decision-list button {
+  width: 100%; display: grid; grid-template-columns: 145px minmax(0, 1fr) 106px auto;
+  align-items: center; gap: 12px; padding: 13px 16px; text-align: left; font-size: 13px;
+  color: var(--text); background: none; border: none; border-top: 1px solid var(--line);
+}
+#decision-list button:hover { background: var(--field); }
+#decision-list time, #decision-list .empty, #decision-warning, #replay-status { color: var(--muted); font-size: 12px; }
+#decision-list strong, #review-content, #review-model { overflow-wrap: anywhere; }
+#decision-list .empty, #decision-warning, #replay-status { padding: 0 16px 16px; }
+#decision-warning { color: var(--negative); }
+#older-decisions { margin: 5px 16px 10px; }
+#decision-dialog {
+  width: min(680px, 95vw); max-height: 88vh; padding: 0; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+#decision-dialog::backdrop { background: #000a; }
+#decision-dialog .panel-heading { position: sticky; top: 0; background: var(--surface); border-bottom: 1px solid var(--line); }
+#decision-panel .text-button { flex: none; }
+#review-content { padding: 12px 16px 0; font-size: 13px; line-height: 1.65; }
+#review-content p + p { margin-top: 4px; }
+.review-row { margin: 10px 0; padding: 10px 12px; background: var(--field); border-radius: 7px; }
+.review-row p { color: var(--muted); }
+#review-content details { padding: 9px 0; border-bottom: 1px solid var(--line); }
+#review-content pre { margin: 8px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
+.review-actions { display: flex; gap: 20px; align-items: center; padding: 16px 16px 8px; }
+#replay { width: auto; padding: 0 18px; min-height: 36px; }
+@media (max-width: 800px) {
+  #decision-list button { grid-template-columns: minmax(0,1fr) auto; gap: 5px; }
+  #decision-list strong { grid-row: 2; }
+  #decision-list span { text-align: right; }
+}

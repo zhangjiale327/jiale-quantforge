@@ -2,6 +2,7 @@
 
 const engine = require('../engine.js');
 const { futuresFeed } = require('../binance.js');
+const { recordScalp } = require('./decisions');
 const { strategy: scalpStrategy, maxExposure, initialPortfolio, scanScalp } = require('./scalp.js');
 const {
   riskDefaults, initialRisk, totalEquity, positionRisk, portfolioGuard, resumeBlock, updateRisk, limitReason
@@ -146,11 +147,13 @@ function advance(settings, previous, quote) {
   return step.finish();
 }
 
-async function scan(state, getFeed = futuresFeed, ask, now = Date.now) {
+async function scan(state, getFeed = futuresFeed, ask, now = Date.now, audit) {
   if (state.risk?.halted && !state.risk.pending?.length) return { ...state, running: false };
   const signal = AbortSignal.timeout(45000);
   const quoteFor = await getFeed(signal);
-  if (state.settings.strategy === scalpStrategy) return scanScalp(state, quoteFor, ask, now);
+  if (state.settings.strategy === scalpStrategy) {
+    return audit ? recordScalp(state, quoteFor, ask, now, audit) : scanScalp(state, quoteFor, ask, now);
+  }
   const updated = { ...state, positions: { ...state.positions }, errors: {} };
   const steps = [];
   const guard = portfolioGuard(state, now());

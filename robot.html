@@ -136,6 +136,28 @@
           </div>
           <details class="position-details"><summary>信号详情</summary><div id="reasons"></div></details>
         </section>
+        <section class="panel" id="decision-panel" aria-labelledby="decision-title" hidden>
+          <div class="panel-heading">
+            <div><h2 id="decision-title">AI 决策复盘</h2>
+              <p id="decision-caption">AI 短线 · 仅保存在本机</p></div>
+            <button type="button" class="text-button" id="reload-decisions">刷新记录</button>
+          </div>
+          <p class="negative" id="decision-warning" role="alert" hidden></p>
+          <ol id="decision-list"></ol>
+          <button id="older-decisions" class="text-button" type="button" hidden>加载更早记录</button>
+          <dialog id="decision-dialog" aria-labelledby="review-heading">
+            <div class="panel-heading">
+              <div><h2 id="review-heading">决策详情</h2><p id="review-model"></p></div>
+              <button type="button" class="text-button" id="close-review">关闭</button>
+            </div>
+            <div id="review-content"></div>
+            <div class="review-actions">
+              <button type="button" class="button primary" id="replay">离线回放</button>
+              <a id="export-decision" download>下载 JSON</a>
+            </div>
+            <p id="replay-status" role="status"></p>
+          </dialog>
+        </section>
         <section class="panel">
           <div class="panel-heading">
             <div><h2>自动行情解读</h2><p id="ai-status">默认关闭。开启后仅解释涨跌提醒和策略信号，不参与交易决策。</p></div>

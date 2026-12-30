@@ -70,7 +70,7 @@ async function askEntries(ask, candidates, settings, portfolio) {
   return ask(prompt, raw => parseDecisions(raw, candidates, settings.direction));
 }
 
-async function scanScalp(state, quoteFor, ask, now = Date.now) {
+async function scanScalp(state, quoteFor, ask, now = Date.now, checks = {}) {
   const settings = state.settings;
   const scanTime = now();
   if (state.risk?.halted && !state.risk.pending?.length) return { ...state, running: false };
@@ -145,6 +145,7 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
     const minimum = Math.max(quote.rules.minNotional, quote.rules.minQty * quote.price);
     if (budget / (1 + settings.fee / 10000) < minimum) {
       position.reason = '仓位上限低于交易所下单门槛';
+      checks[symbol] = { code: 'minimum', reason: position.reason, budget, minimum };
       continue;
     }
     candidates.push({ symbol, quote, candle, input: { symbol, price: quote.price, mark: quote.mark,
@@ -153,9 +154,12 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
 
   const portfolio = () => totals(cash, positions, settings.capital);
   let halt = guard.check(portfolio().equity);
-  if (!halt && candidates.length && !settings.symbols.some(symbol => positions[symbol]?.account.units &&
-      (errors[symbol] || Math.abs(now() - positions[symbol].time) > maxQuoteAge))) {
-    let decisions;
+  const blocked = !halt && candidates.length && settings.symbols.some(symbol => positions[symbol]?.account.units &&
+      (errors[symbol] || Math.abs(now() - positions[symbol].time) > maxQuoteAge));
+  if (blocked) {
+    for (const { symbol } of candidates) checks[symbol] = { code: 'unpriced', reason: '已有持仓缺少有效报价' };
+  }
+  if (!halt && candidates.length && !blocked) {    let decisions;
     let decisionError;
     try {
       if (typeof ask !== 'function') throw new Error('模型尚未配置');
@@ -170,17 +174,30 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
       position.reason = decisionError ? '模型无法决策，跳过开仓：' + decisionError : decision
         ? decision.reason : '模型没有返回有效方向';
       events.push(event(quote, 'decision', '模型 · ' + position.reason, { decision: decision?.action || 'skip' }));
-      if (!decision || decision.action === 'skip' || Math.abs(now() - quote.time) > maxQuoteAge) continue;
+      if (!decision || decision.action === 'skip') {
+        checks[symbol] = { code: decision ? 'skip' : 'error', reason: position.reason };
+        continue;
+      }
+      const quoteAgeMs = now() - quote.time;
+      if (Math.abs(quoteAgeMs) > maxQuoteAge) {
+        checks[symbol] = { code: 'stale', reason: '模型返回时行情已过期', quoteAgeMs };
+        continue;
+      }
       const budget = Math.min(cash, totals(cash, positions, settings.capital).equity * settings.exposure / 100);
-      if (budget <= 0) continue;
+      if (budget <= 0) {
+        checks[symbol] = { code: 'cash', reason: '可用预算不足', budget };
+        continue;
+      }
       const account = makePerpetualAccount(accountConfig(settings, quote, budget));
       const target = decision.action === 'long' ? 1 : -1;
       const snapshot = account.observe({ ...quote, funding: [], signalDate: position.signal.date }, target);
       if (!snapshot.units && !account.trades.length) {
         position.reason = '开仓金额或数量低于交易所下单门槛';
+        checks[symbol] = { code: 'minimum', reason: position.reason, budget };
         events.push(event(quote, 'skip', position.reason));
         continue;
       }
+      checks[symbol] = { code: 'filled', reason: '模拟开仓成交', budget, quoteAgeMs };
       cash -= budget;
       position.account = snapshot;
       position.allocation = budget;
@@ -193,6 +210,9 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
     }
   }
   if (halt) {
+    for (const { symbol } of candidates) {
+      checks[symbol] ||= { code: halt.code, reason: halt.message };
+    }
     for (const [symbol, quote] of quoteMap) {
       const position = positions[symbol];
       if (!position.account.units) continue;

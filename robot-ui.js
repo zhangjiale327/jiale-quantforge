@@ -149,6 +149,13 @@ function renderEvents() {
       [`现价 ${qty.format(event.price)} USDT`, '24h ' + signed(event.changePct)];
     meta.textContent = [...metrics, ...delivery].join(' · ');
     detail.append(meta);
+    if (event.decisionId) {
+      const button = document.createElement('button');
+      button.className = 'text-button';
+      button.textContent = '查看复盘';
+      button.onclick = () => showDecision(event.decisionId);
+      detail.append(button);
+    }
     item.append(stamp, symbol, detail);
     list.append(item);
   }
@@ -226,6 +233,174 @@ function renderAi() {
   }
 }
 
+let decisionVersion, nextDecision, pageRequest = 0, reviewId;
+
+async function decisionRequest(path, body) {
+  const response = await fetch('/api/decisions' + path, body ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  } : {});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '读取决策记录失败');
+  return data;
+}
+
+function reviewNode(parent, tag, text, className = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  parent.append(node);
+  return node;
+}
+
+async function decisionPage(before = null) {
+  const request = ++pageRequest;
+  const list = get('decision-list');
+  const more = get('older-decisions');
+  more.disabled = true;
+  try {
+    const page = await decisionRequest(before ? '?before=' + encodeURIComponent(before) : '');
+    if (request !== pageRequest) return;
+    if (!before) list.replaceChildren();
+    get('decision-caption').textContent = 'AI 短线 · 本机保存 ' + page.total + ' 轮，最多 500 轮';
+    if (!page.items.length && !before) {
+      reviewNode(list, 'li', '暂无记录。AI 短线有新决策、开仓受限或平仓后会在这里显示。', 'empty');
+    }
+    for (const item of page.items) {
+      const li = reviewNode(list, 'li', '');
+      const button = reviewNode(li, 'button', '');
+      button.type = 'button';
+      reviewNode(button, 'time', dateTime(item.time));
+      reviewNode(button, 'strong', item.symbols.join(' · ') || '组合');
+      reviewNode(button, 'span', item.outcome);
+      reviewNode(button, 'span', '查看 ›', 'positive');
+      button.onclick = () => showDecision(item.id);
+    }
+    nextDecision = page.next;
+    more.hidden = !nextDecision;
+  } catch {
+    if (request === pageRequest) get('decision-caption').textContent = '无法读取记录，请点击刷新重试。';
+  } finally {
+    if (request === pageRequest) more.disabled = false;
+  }
+}
+
+function renderDecisions(status) {
+  get('decision-panel').hidden = !status;
+  if (!status) return;
+  get('decision-warning').hidden = !status.warning;
+  get('decision-warning').textContent = status.warning;
+  if (decisionVersion !== status.latest) {
+    decisionVersion = status.latest;
+    decisionPage();
+  }
+}
+
+function reviewDetails(parent, label, value) {
+  const details = reviewNode(parent, 'details', '');
+  reviewNode(details, 'summary', label);
+  reviewNode(details, 'pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+}
+
+function renderReview(record) {
+  const { input, result, call, model } = record;
+  const panel = get('review-content');
+  panel.replaceChildren();
+  get('review-heading').textContent = '决策复盘 · ' + dateTime(record.time);
+  get('review-model').textContent = [model.provider, model.model, record.promptVersion,
+    call ? '耗时 ' + (call.durationMs / 1000).toFixed(2) + ' 秒' : '本轮未询问模型'].filter(Boolean).join(' · ');
+  if (!record.applied) reviewNode(panel, 'p', '等待期间已暂停，以下模拟结果未写入账本。', 'negative');
+  if (call?.error) reviewNode(panel, 'p', '模型请求失败 · ' + call.error, 'negative');
+  const risk = result.risk;
+  reviewNode(panel, 'p', '总权益 ' + qty.format(input.portfolio.equity) + ' → ' + qty.format(result.portfolio.equity) +
+    ' USDT · 单日亏损 ' + qty.format(risk.dailyLoss) + ' USDT · 回撤 ' + risk.drawdownPct.toFixed(2) + '%');
+  if (risk.halted) reviewNode(panel, 'p', '风控熔断 · ' + risk.reason, 'negative');
+  const actions = { long: '做多', short: '做空', skip: '跳过' };
+  const events = [...result.events].reverse();
+  for (const symbol of new Set([...Object.keys(record.quotes), ...Object.keys(result.errors)])) {
+    const check = result.checks[symbol];
+    const decision = call?.decisions?.[symbol];
+    const trades = events.filter(e => e.symbol === symbol && (e.trade || e.risk || (e.type === 'decision' && !e.decision)));
+    if (!check && !decision && !trades.length && !result.errors[symbol]) continue;
+    const row = reviewNode(panel, 'div', '', 'review-row');
+    const direction = decision ? '模型选择' + actions[decision.action] : result.errors[symbol] ? '行情缺失' : '本机规则';
+    reviewNode(row, 'strong', symbol + ' · ' + direction, decision?.action === 'long' ? 'positive' :
+      decision?.action === 'short' ? 'negative' : '');
+    if (decision) reviewNode(row, 'p', decision.reason);
+    if (check && check.reason !== decision?.reason) {
+      reviewNode(row, 'p', check.reason + (check.budget != null ? ' · 预算 ' + qty.format(check.budget) + ' USDT' : ''));
+    }
+    if (result.errors[symbol]) reviewNode(row, 'p', result.errors[symbol]);
+    for (const item of trades) reviewNode(row, 'p', item.message +
+      (item.trade ? ' · 手续费 ' + qty.format(item.trade.commission) + ' USDT' : ''));
+  }
+  if (call) reviewDetails(panel, '当时发送的提示词', call.prompt);
+  if (call?.response) reviewDetails(panel, '模型原始回复（已通过校验）', call.response);
+  if (record.universe?.board) reviewDetails(panel, '候选合约筛选数据', record.universe);
+  reviewDetails(panel, '行情、K 线与交易规则', record.quotes);
+  reviewDetails(panel, '策略参数、账户与风控快照', input);
+  reviewDetails(panel, '执行检查、成交和最终持仓', result);
+  reviewDetails(panel, '记录编号与版本', { id: record.id, engine: record.engine, schema: record.schema });
+}
+
+async function showDecision(id) {
+  reviewId = id;
+  const dialog = get('decision-dialog');
+  get('review-heading').textContent = '决策复盘';
+  get('review-model').textContent = '';
+  get('review-content').textContent = '读取本机记录中…';
+  get('replay-status').textContent = '';
+  get('replay').disabled = true;
+  const download = get('export-decision');
+  download.hidden = true;
+  dialog.showModal();
+  dialog.scrollTop = 0;
+  try {
+    const record = await decisionRequest('/' + encodeURIComponent(id));
+    if (id !== reviewId) return;
+    renderReview(record);
+    get('replay-status').textContent = '使用当时的回复重新计算，不调用模型、不改写账本。';
+    get('replay').disabled = false;
+    download.href = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
+    download.download = 'quantforge-' + id + '.json';
+    download.hidden = false;
+  } catch (error) {
+    if (id === reviewId) get('review-content').textContent = error.message;
+  }
+}
+
+get('replay').onclick = async () => {
+  const id = reviewId;
+  const status = get('replay-status');
+  get('replay').disabled = true;
+  status.textContent = '正在核对本轮决策…';
+  try {
+    const data = await decisionRequest('/replay', { id });
+    if (id !== reviewId) return;
+    status.textContent = (data.sameEngine ? '' : '引擎版本已变化。') + (data.matched
+      ? '回放一致 · 模型输入、决策、成交、持仓、权益与风控均吻合。'
+      : '回放存在差异 · ' + data.differences.join('、'));
+    if (!data.matched) {
+      get('review-content').querySelector('.recalculated')?.remove();
+      reviewDetails(get('review-content'), '本次回放结果', data.result);
+      get('review-content').lastElementChild.classList.add('recalculated');
+    }
+  } catch (error) {
+    if (id === reviewId) status.textContent = '回放失败 · ' + error.message;
+  } finally {
+    if (id === reviewId) get('replay').disabled = false;
+  }
+};
+get('reload-decisions').onclick = () => decisionPage();
+get('older-decisions').onclick = () => decisionPage(nextDecision);
+get('close-review').onclick = () => get('decision-dialog').close();
+get('decision-dialog').onclose = () => {
+  reviewId = null;
+  const link = get('export-decision');
+  if (link.href) URL.revokeObjectURL(link.href);
+  link.removeAttribute('href');
+  get('review-content').replaceChildren();
+};
+
 function render(data) {
   const reset = !state || state.running !== data.running ||
     JSON.stringify(data.settings) !== JSON.stringify(state.settings);
@@ -262,6 +437,7 @@ function render(data) {
   }
   renderPositions();
   renderRisk();
+  renderDecisions(data.decisions);
   renderAi();
   renderEvents();
 }

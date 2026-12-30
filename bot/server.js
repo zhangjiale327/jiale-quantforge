@@ -6,6 +6,7 @@ const path = require('node:path');
 const { initialState, scan, restoreState, startState, scalpDefaults } = require('./robot.js');
 const { riskDefaults, resumeBlock } = require('./risk.js');
 const { makeChannels, notificationText } = require('./notify.js');
+const { createDecisionStore, replay } = require('./decisions');
 const { createAiService } = require('./ai.js');
 const { marketRequest } = require('./market-service');
 const { shared } = require('../market-cache');
@@ -13,6 +14,7 @@ const { createAssistant } = require('./assistant.js');
 
 const root = path.resolve(__dirname, '..');
 const dataDir = path.join(root, '.quantforge');
+const decisions = createDecisionStore(dataDir);
 const stateFile = path.join(dataDir, 'paper.json');
 const envFile = path.join(root, '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
@@ -62,10 +64,15 @@ async function tick() {
   nextScan = Date.now() + interval;
   try {
     const previous = state;
-    const updated = await scan(state, undefined, ai.ask);
-    if (!shouldScan()) return;
+    const audit = { config: ai.config };
+    const updated = await scan(state, undefined, ai.ask, Date.now, audit);
+    if (!shouldScan()) {
+      decisions.save(audit.record, false);
+      return;
+    }
     const events = updated.events.filter(event => !state.events.includes(event));
     save(updated);
+    decisions.save(audit.record, true);
     if (!updated.portfolio) ai.consider({ previous, updated, events });
     if (!events.length || !channels.length) return;
 
@@ -105,7 +112,7 @@ function start(settings) {
 function status() {
   return {
     ...state, busy, riskDefaults, resumeBlock: resumeBlock(state), nextScan: shouldScan() ? nextScan : null,
-    channels: channels.map(channel => channel.name), ai: ai.snapshot()
+    channels: channels.map(channel => channel.name), ai: ai.snapshot(), decisions: decisions.status()
   };
 }
 
@@ -121,6 +128,13 @@ async function handle(request, response) {
   if (request.headers.host !== host) return json(response, 403, { error: '请通过本机服务地址访问。' });
   const pathname = request.url.split('?')[0];
   if (request.method === 'GET') {
+    if (pathname === '/api/decisions') {
+      const before = new URL(request.url, origin).searchParams.get('before');
+      return json(response, 200, decisions.list(before));
+    }
+    if (pathname.startsWith('/api/decisions/')) {
+      return json(response, 200, decisions.read(pathname.slice('/api/decisions/'.length)));
+    }
     if (pathname === '/api/market/cache') return json(response, 200, shared.stats());
     if (pathname === '/api/robot') return json(response, 200, status());
     if (pathname === '/api/robot/context') {
@@ -148,6 +162,11 @@ async function handle(request, response) {
       size += chunk.length;
       if (size > 16384) return json(response, 413, { error: '配置过长。' });
       buffers.push(chunk);
+    }
+    if (pathname === '/api/decisions/replay') {
+      const { id } = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      if (typeof id !== 'string') return json(response, 400, { error: '请选择决策记录' });
+      return json(response, 200, await replay(decisions.read(id)));
     }
     if (pathname === '/api/market') {
       const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
