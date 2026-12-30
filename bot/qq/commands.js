@@ -21,7 +21,7 @@ async function paper(action = '', settings) {
 
 function describe(command, state) {
   const { running, settings, positions, lastScan, errors } = state;
-  const strategy = { sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: settings.definition?.name };
+  const strategy = { ai_scalp: 'AI 短线（2U止盈）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: settings.definition?.name };
   const title = 'QuantForge 模拟盘 · ' + (running ? '运行中' : '已暂停');
   const stamp = lastScan ? '最近扫描 ' + new Date(lastScan).toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai', hour12: false
@@ -32,7 +32,9 @@ function describe(command, state) {
     lines.push(strategy[settings.strategy] + ' · ' + settings.leverage + ' 倍', settings.symbols.join('、'));
     if (command === '策略') {
       if (['sma', 'breakout'].includes(settings.strategy)) lines.push('周期 ' + settings.fast + ' / ' + settings.slow);
-      lines.push('保证金预算 ' + settings.exposure + '% · 单币初始资金 ' + settings.capital + ' USDT');
+      lines.push(state.portfolio
+        ? '单笔上限 ' + settings.exposure + '% · 共享初始资金 ' + settings.capital + ' USDT · 净盈利 2U 止盈'
+        : '保证金预算 ' + settings.exposure + '% · 单币初始资金 ' + settings.capital + ' USDT');
     }
   } else {
     for (const symbol of settings.symbols) {
@@ -41,7 +43,9 @@ function describe(command, state) {
       const { account, price, changePct } = position;
       const holding = account.liquidated ? '已强平' : !account.units ? '空仓' :
         (account.units > 0 ? '多 ' : '空 ') + Math.abs(account.units);
-      const profit = account.equity - settings.capital;
+      const profit = state.portfolio
+        ? (position.realized || 0) + account.equity - (position.allocation || 0)
+        : account.equity - settings.capital;
       const info = {
         '持仓': holding + ' · 权益 ' + account.equity.toFixed(2) + ' USDT',
         '行情': price + ' USDT · 24h ' + changePct.toFixed(2) + '%',
@@ -50,6 +54,8 @@ function describe(command, state) {
       lines.push(symbol + ' ' + info[command]);
     }
   }
+  if (state.portfolio) lines.push('总权益 ' + state.portfolio.equity.toFixed(2) + ' USDT · 可用 ' +
+    state.portfolio.cash.toFixed(2) + ' USDT · 累计盈亏 ' + (state.portfolio.equity - settings.capital).toFixed(2) + ' USDT');
   return lines.join('\n');
 }
 

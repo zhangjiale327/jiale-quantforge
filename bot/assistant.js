@@ -7,7 +7,7 @@ const { parseModelOutput } = require('./ai');
 const { currentEntry, entryText } = require('./entry');
 
 const modes = { market: '市场分析', depth: '挂单', distribution: '持仓分布', liquidation: '清算地图', whales: '巨鲸' };
-const strategies = { sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: '当前自定义策略' };
+const strategies = { ai_scalp: 'AI 短线（2U止盈）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: '当前自定义策略' };
 const tools = ['status', 'portfolio', 'pnl', 'risk', 'strategy', 'backtest', ...Object.keys(modes)];
 const help = '可以问「现在一共赚了多少」「分析我的持仓风险」「分析 BTC 的方向和入场区间」「用双均线回测 ETH 最近三个月」。可追问「那 SOL 呢」或「换成通道突破」。';
 const stamp = t => new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
@@ -119,6 +119,7 @@ function portfolio(plan, state, now) {
     return { facts: [...notes, settings.symbols.join('、'), '扫描异常 ' + Object.keys(errors).length + ' 项'], context: null };
   }
   if (plan.tool === 'strategy') {
+    if (state.portfolio) notes.push('每笔最多 ' + settings.exposure + '% 总权益，净盈利 2 USDT 止盈。');
     notes.push(strategies[settings.strategy] + (['sma', 'breakout'].includes(settings.strategy) ?
       ' ' + settings.fast + '/' + settings.slow + ' 日' : '') + ' · ' + settings.leverage + ' 倍杠杆');
   }
@@ -126,8 +127,11 @@ function portfolio(plan, state, now) {
     const p = positions[symbol];
     if (!p) { notes.push(symbol + ' 暂无模拟仓位快照'); continue; }
     const { account, signal, mark } = p;
-    const pnl = account.equity - settings.capital;
-    const exposure = account.equity > 0 ? Math.abs(account.units * mark) / account.equity : null;
+    const pnl = state.portfolio
+      ? (p.realized || 0) + account.equity - (p.allocation || 0)
+      : account.equity - settings.capital;
+    const equity = state.portfolio?.equity ?? account.equity;
+    const exposure = equity > 0 ? Math.abs(account.units * mark) / equity : null;
     const direction = account.liquidated ? '已强平' : account.units > 0 ? '多' : account.units < 0 ? '空' : '空仓';
     const stale = !running || !p.time || now - p.time > 180000 || errors[symbol] || errors.行情 || errors.服务;
     const prefix = symbol + (stale ? '（旧快照）' : '') + ' ';
@@ -142,8 +146,9 @@ function portfolio(plan, state, now) {
     if (!stale) summary.push({ symbol, direction, target, change24hPct: p.changePct,
       exposureMultiple: exposure == null ? null : +fixed(exposure), returnPct: +fixed(100 * pnl / settings.capital) });
   }
-  if (count && plan.tool !== 'strategy') notes.push('已统计 ' + count + '/' + symbols.length + ' 个账户，累计盈亏 ' +
-    fixed(total) + ' USDT（' + percent(total / (count * settings.capital)) + '），含未实现盈亏。');
+  if (count && plan.tool !== 'strategy') notes.push('已统计 ' + count + '/' + symbols.length + ' 个币种，累计盈亏 ' +
+    fixed(total) + ' USDT（' + percent(total / (state.portfolio ? settings.capital : count * settings.capital)) + '），含未实现盈亏。');
+  if (state.portfolio) notes.push('共享总权益 ' + fixed(state.portfolio.equity) + ' USDT · 可用 ' + fixed(state.portfolio.cash) + ' USDT');
   return { facts: notes, context: summary.length ? { simulated: true, positions: summary } : null };
 }
 
@@ -173,6 +178,9 @@ async function backtest(plan, state, now, loadMarket) {
   if (source.start !== start || source.bars.at(-1)?.date !== end) throw new Error('历史行情不完整');
   const { settings } = state;
   const strategy = plan.strategy === 'current' ? settings.strategy : plan.strategy;
+  if (strategy === 'ai_scalp' || (plan.other === 'current' && settings.strategy === 'ai_scalp')) {
+    return { facts: ['AI 短线策略使用实时模型决策，日线回测请指定双均线、通道突破或开仓持有。'], context: null };
+  }
   const config = { ...settings, strategy, market: 'perpetual', lot: source.quantityStep, minQty: source.minQty,
     minNotional: source.minNotional, start, end, periods: 365 };
   const { metrics, baseline } = run(source.bars, config);

@@ -231,15 +231,28 @@ const BinanceMarket = (() => {
     }
     const midnight = Math.floor(now / day) * day;
     const lastDay = dateString(midnight - day);
-    async function snapshot(symbol, previous) {
+    async function snapshot(symbol, previous, { intraday = false } = {}) {
       const product = futuresInfo.symbols.find(item => item.symbol === symbol);
       if (!product || product.contractType !== 'PERPETUAL' || product.marginAsset !== 'USDT' ||
           product.quoteAsset !== 'USDT' || product.status !== 'TRADING') {
         throw new Error('当前没有可交易的 USDT 本位永续合约。');
       }
       const rules = tradingRules(product, true);
-      const bars = previous?.signal.date === lastDay ? null :
+      const bars = intraday || previous?.signal.date === lastDay ? null :
         await dailyBars(request, 'klines', symbol, midnight - 1000 * day, midnight);
+      let recent;
+      if (intraday && !previous?.account.units) {
+        const candles = await request('klines', { symbol, interval: '5m', limit: 25 });
+        if (!Array.isArray(candles)) throw new Error('5 分钟行情格式有误。');
+        recent = candles.filter(candle => candle[6] < now).map(candle => ({
+          time: candle[0], open: Number(candle[1]), high: Number(candle[2]),
+          low: Number(candle[3]), close: Number(candle[4]), volume: Number(candle[5])
+        })).slice(-24);
+        if (recent.length < 2 || recent.some((item, i) => !Number.isSafeInteger(item.time) ||
+          ![item.open, item.high, item.low, item.close].every(price => Number.isFinite(price) && price > 0) ||
+          !Number.isFinite(item.volume) || item.volume < 0 || (i && item.time - recent[i - 1].time !== 300000)) ||
+          now - recent.at(-1).time > 660000) throw new Error('缺少连续的已收盘 5 分钟行情。');
+      }
       if (bars && bars.at(-1).date !== lastDay) throw new Error('最近一根日线尚未完整返回。');
       const [ticker, premium] = await Promise.all([
         request('ticker/24hr', { symbol }), request('premiumIndex', { symbol })
@@ -263,7 +276,7 @@ const BinanceMarket = (() => {
       if (!Number.isSafeInteger(nextFundingTime) || nextFundingTime <= now) {
         throw new Error('币安正在更新资金费结算时间，请稍后重试。');
       }
-      return { symbol, time: now, price, mark, changePct, nextFundingTime, funding, bars, rules };
+      return { symbol, time: now, price, mark, changePct, nextFundingTime, funding, bars, recent, rules };
     }
     return snapshot;
   }

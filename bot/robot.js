@@ -2,12 +2,14 @@
 
 const engine = require('../engine.js');
 const { futuresFeed } = require('../binance.js');
+const { strategy: scalpStrategy, maxExposure, initialPortfolio, scanScalp } = require('./scalp.js');
 
 const defaults = {
   symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], threshold: 5,
   strategy: 'sma', fast: 20, slow: 60, direction: 'both', leverage: 1,
   capital: 10000, exposure: 100, maintenanceRate: 0.5, fee: 5, slippage: 3
 };
+const scalpDefaults = { ...defaults, strategy: scalpStrategy, capital: 100, exposure: 10 };
 const actionNames = {
   open_long: '模拟开多', close_long: '模拟平多', open_short: '模拟开空', close_short: '模拟平空',
   liquidate_long: '模拟多头强平', liquidate_short: '模拟空头强平'
@@ -22,7 +24,7 @@ function validate(input) {
     config.definition = input.definition;
     config.exposure = input.definition?.exposure;
   }
-  if (config.strategy === 'hold' || config.strategy === 'custom') {
+  if (['hold', 'custom', scalpStrategy].includes(config.strategy)) {
     config.fast = defaults.fast;
     config.slow = defaults.slow;
   }
@@ -32,7 +34,12 @@ function validate(input) {
     throw new Error('请填写 1 至 10 个不同的 USDT 永续合约代码。');
   }
   if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1000) throw new Error('涨跌阈值须大于 0 且不超过 1000%。');
-  engine.checkConfig(engineConfig(config, { lot: 1 }));
+  if (config.strategy === scalpStrategy) {
+    if (config.exposure > maxExposure || config.leverage !== 1) throw new Error('AI 短线模式最多使用 10% 总权益，采用 1 倍杠杆。');
+    engine.checkConfig(engineConfig({ ...config, strategy: 'hold' }, { lot: 1 }));
+  } else {
+    engine.checkConfig(engineConfig(config, { lot: 1 }));
+  }
   return config;
 }
 
@@ -88,9 +95,10 @@ function advance(settings, previous, quote) {
   return { position, events };
 }
 
-async function scan(state, getFeed = futuresFeed) {
+async function scan(state, getFeed = futuresFeed, ask) {
   const signal = AbortSignal.timeout(45000);
   const quoteFor = await getFeed(signal);
+  if (state.settings.strategy === scalpStrategy) return scanScalp(state, quoteFor, ask);
   const positions = { ...state.positions };
   const errors = {};
   const events = [];
@@ -111,7 +119,9 @@ async function scan(state, getFeed = futuresFeed) {
 }
 
 function initialState(settings = defaults) {
-  return { settings, positions: {}, events: [], errors: {}, running: false, lastScan: null };
+  const state = { settings, positions: {}, events: [], errors: {}, running: false, lastScan: null };
+  if (settings.strategy === scalpStrategy) state.portfolio = initialPortfolio(settings.capital);
+  return state;
 }
 
-module.exports = { validate, initialState, advance, scan };
+module.exports = { validate, initialState, advance, scan, scalpDefaults };

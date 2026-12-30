@@ -39,8 +39,9 @@
               <label class="source-field">编辑合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="340" spellcheck="false"></label>
             </details>
             <label class="source-field">24 小时涨跌提醒（±%）<input name="threshold" type="number" min="0.01" max="1000" step="any" required></label>
-            <label class="source-field">日线策略
+            <label class="source-field">交易策略
               <select name="strategy">
+                <option value="ai_scalp">AI 短线 · 2U 止盈</option>
                 <option value="sma">双均线趋势</option>
                 <option value="breakout">通道突破</option>
                 <option value="hold">开仓持有</option>
@@ -48,6 +49,7 @@
             </label>
             <p class="source-hint"><a href="index.html#factory">新建策略</a></p>
             <p class="source-hint" id="custom-summary" hidden></p>
+            <p class="source-hint" id="scalp-summary" hidden>5 分钟行情询问模型，净盈利达 2 USDT 平仓。</p>
             <div id="periods" class="grid settings-row">
               <label><span id="short-period">快线周期</span><input name="fast" type="number" min="1" max="499" required></label>
               <label><span id="long-period">慢线周期</span><input name="slow" type="number" min="2" max="500" required></label>
@@ -57,8 +59,8 @@
                 <option value="both">多空切换</option><option value="long">只做多</option><option value="short">只做空</option>
               </select></label>
               <label>模拟杠杆<input name="leverage" type="number" min="1" max="125" required></label>
-              <label>单币资金（USDT）<input name="capital" type="number" min="1" max="1000000000000" step="any" required></label>
-              <label>保证金预算（%）<input name="exposure" type="number" min="0.0001" max="100" step="any" required></label>
+              <label><span id="robot-capital-label">单币资金（USDT）</span><input name="capital" type="number" min="1" max="1000000000000" step="any" required></label>
+              <label><span id="robot-exposure-label">保证金预算（%）</span><input name="exposure" type="number" min="0.0001" max="100" step="any" required></label>
             </div>
             <details class="method">
               <summary>模拟成交参数</summary>
@@ -85,6 +87,11 @@
         </details>
       </section>
       <div class="results">
+        <section id="shared-portfolio" class="panel contract-summary" hidden>
+          <div><span>总权益（USDT）</span><strong id="shared-equity"></strong></div>
+          <div><span>可用资金</span><strong id="shared-cash"></strong></div>
+          <div><span>累计已实现盈亏</span><strong id="shared-profit"></strong></div>
+        </section>
         <section class="panel assistant" id="assistant" aria-labelledby="ask-heading">
           <div class="panel-heading">
             <div><h2 id="ask-heading"><span aria-hidden="true">✦</span> AI 量化助手</h2>
@@ -111,7 +118,7 @@
           <p id="feed-error" class="negative" role="alert" hidden></p>
           <div class="table-wrapper">
             <table>
-              <thead><tr><th>永续合约</th><th>最新价</th><th>24h 涨跌</th><th>日线信号</th><th>模拟持仓</th><th>权益（USDT）</th></tr></thead>
+              <thead><tr><th>永续合约</th><th>最新价</th><th>24h 涨跌</th><th id="robot-signal-label">日线信号</th><th>模拟持仓</th><th id="robot-equity-label">权益（USDT）</th></tr></thead>
               <tbody id="positions"></tbody>
             </table>
           </div>
@@ -138,8 +145,9 @@
         </section>
         <details class="panel assumptions">
           <summary>信号与模拟规则</summary>
+          <p>AI 短线模式共用一个模拟账户，每笔最多 10% 总权益，1 倍杠杆，独立仓位预算。每分钟检查止盈，净盈利含开平仓手续费、滑点和资金费。空仓时根据新收盘 5 分钟行情向模型请求方向，模型不可用时跳过开仓。</p>
           <p>首次运行根据最近一根已收盘日线判断方向，以当前行情计入模拟成交。之后每个 UTC 交易日最多处理一次新信号。开仓持有在多空切换模式下默认做多。</p>
-          <p>每个币种使用独立虚拟资金，按实际资金费记录结算。强平按轮询到的标记价及结算价估算，可能遗漏两次轮询间的波动。强平后该币种停止开仓。</p>
+          <p>日线策略下每个币种使用独立虚拟资金，按实际资金费记录结算。强平按轮询到的标记价及结算价估算，可能遗漏两次轮询间的波动。强平后该币种停止开仓。</p>
           <p>涨跌幅取交易所滚动 24 小时数据。首次超出阈值时提醒一次，回落至阈值内后重新启用。暂停时保留模拟仓位，恢复时补算资金费，按最新行情继续。</p>
         </details>
       </div>

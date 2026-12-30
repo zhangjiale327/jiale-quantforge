@@ -44,7 +44,17 @@ function loadStrategies(active) {
 function updateFields() {
   const strategy = fields.strategy.value;
   const definition = definitions.get(strategy);
-  get('periods').hidden = strategy === 'hold' || !!definition;
+  const scalp = strategy === 'ai_scalp';
+  get('periods').hidden = strategy === 'hold' || scalp || !!definition;
+  get('scalp-summary').hidden = !scalp;
+  get('robot-capital-label').textContent = scalp ? '总资金（USDT）' : '单币资金（USDT）';
+  get('robot-exposure-label').textContent = scalp ? '单笔上限（%）' : '保证金预算（%）';
+  fields.exposure.max = scalp ? 10 : 100;
+  fields.leverage.readOnly = scalp;
+  if (scalp) {
+    fields.leverage.value = 1;
+    if (fields.exposure.valueAsNumber > 10) fields.exposure.value = 10;
+  }
   fields.exposure.readOnly = !!definition;
   get('custom-summary').hidden = !definition;
   if (definition) {
@@ -102,7 +112,8 @@ function renderPositions() {
     row.insertCell().textContent = targetLabels[signal.target];
     const holding = account.units ? (account.units > 0 ? '多 ' : '空 ') + qty.format(Math.abs(account.units)) : '空仓';
     row.insertCell().textContent = account.liquidated ? '已强平' : holding;
-    row.insertCell().textContent = money.format(account.equity);
+    const profit = (position.realized || 0) + account.equity - (position.allocation || 0);
+    row.insertCell().textContent = money.format(state.portfolio ? profit : account.equity);
     const detail = document.createElement('p');
     detail.textContent = `${symbol} · ${signal.date} · ${reason} · 资金费 ${qty.format(funding)} USDT`;
     get('reasons').append(detail);
@@ -207,6 +218,15 @@ function render(data) {
   get('toggle').disabled = !data.running && data.busy;
   get('inputs').disabled = data.running;
   get('channels').textContent = ['站内告警', ...data.channels].join(' · ');
+  const shared = data.portfolio;
+  get('shared-portfolio').hidden = !shared;
+  get('robot-signal-label').textContent = shared ? '模型方向' : '日线信号';
+  get('robot-equity-label').textContent = shared ? '累计盈亏（USDT）' : '权益（USDT）';
+  if (shared) {
+    get('shared-equity').textContent = money.format(shared.equity);
+    get('shared-cash').textContent = money.format(shared.cash);
+    get('shared-profit').textContent = money.format(shared.realized);
+  }
   get('last-scan').textContent = data.lastScan ? '最近扫描 ' + dateTime(data.lastScan) : '启动后将获取公开行情。';
   const errors = Object.entries(data.errors).map(([symbol, message]) => symbol + ' ' + message);
   get('feed-error').hidden = !errors.length;
@@ -261,6 +281,14 @@ form.addEventListener('invalid', event => {
   const details = event.target.closest('details');
   if (details) details.open = true;
 }, true);
+fields.strategy.addEventListener('change', () => {
+  if (fields.strategy.value === 'ai_scalp' && state?.settings.strategy !== 'ai_scalp') {
+    fields.capital.value = 100;
+    fields.exposure.value = 10;
+    fields.leverage.value = 1;
+  }
+  updateFields();
+});
 form.addEventListener('input', updateFields);
 form.addEventListener('submit', async event => {
   event.preventDefault();

@@ -3,7 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { initialState, scan, validate } = require('./robot.js');
+const { initialState, scan, validate, scalpDefaults } = require('./robot.js');
 const { makeChannels, notificationText } = require('./notify.js');
 const { createAiService } = require('./ai.js');
 const { createAssistant } = require('./assistant.js');
@@ -40,7 +40,7 @@ const staticFiles = new Set([
 ]);
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
 const interval = 60000;
-let state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : initialState();
+let state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : initialState(scalpDefaults);
 validate(state.settings);
 const assistant = createAssistant({ ai, state: () => state });
 let busy = false;
@@ -59,11 +59,11 @@ async function tick() {
   nextScan = Date.now() + interval;
   try {
     const previous = state;
-    const updated = await scan(state);
+    const updated = await scan(state, undefined, ai.ask);
     if (!state.running) return;
     const events = updated.events.filter(event => !state.events.includes(event));
     save(updated);
-    ai.consider({ previous, updated, events });
+    if (!updated.portfolio) ai.consider({ previous, updated, events });
     if (!events.length || !channels.length) return;
 
     const outcomes = await Promise.allSettled(channels.map(channel => channel.send(notificationText(events))));
@@ -125,8 +125,8 @@ async function handle(request, response) {
     if (pathname === '/api/robot/context') {
       const { running, settings, lastScan, positions, errors, events } = state;
       return json(response, 200, {
-        mode: 'paper', market: 'binance-usdt-perpetual', interval: '1d',
-        running, settings, lastScan, positions, errors, events: events.slice(0, 20)
+        mode: 'paper', market: 'binance-usdt-perpetual', interval: state.portfolio ? '5m' : '1d',
+        running, settings, portfolio: state.portfolio, lastScan, positions, errors, events: events.slice(0, 20)
       });
     }
     const file = pathname === '/' ? 'robot.html' : pathname.slice(1);
