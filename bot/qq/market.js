@@ -1,6 +1,7 @@
 'use strict';
 
 const intel = require('../../market-data');
+const { loadInputs, calculateEntry, entryText } = require('../entry');
 const stamp = value => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const amount = n => n.toLocaleString('en-US', { maximumSignificantDigits: 6 });
 const pct = n => n == null ? '暂无' : n.toFixed(2) + '%';
@@ -63,15 +64,22 @@ function walletText(snapshot, pair, mode, previous) {
   return lines.join('\n');
 }
 
-function createQuery(api = intel, now = Date.now) {
+function createQuery(api = intel, now = Date.now, inputs = loadInputs) {
   let snapshot, previous, sampledAt, cache;
-  return async function query(input, mode) {
+  return async function query(input, mode, { structured = false } = {}) {
     const pair = intel.symbol(input);
     if (['多空比', '挂单', '市场分析'].includes(mode)) {
-      if (!cache || cache.data.pair !== pair || now() - cache.time >= 30000) {
-        cache = { data: await api.binance(pair), time: now() };
-      }
-      return exchangeText(cache.data, mode);
+      const cached = cache?.data.pair === pair && now() - cache.time < 30000;
+      const analysis = mode === '市场分析';
+      const [data, hourly] = await Promise.all([
+        cached ? cache.data : api.binance(pair),
+        analysis ? inputs(pair, now()).catch(() => null) : null
+      ]);
+      if (!cached) cache = { data, time: now() };
+      const facts = exchangeText(data, mode);
+      if (!analysis) return facts;
+      const setup = calculateEntry(data, hourly, now());
+      return structured ? { facts, setup } : entryText(setup) + '\n' + facts;
     }
     if (!snapshot || now() - sampledAt >= 60000) {
       if (snapshot?.wallets.length) previous = snapshot;

@@ -2,10 +2,11 @@
 
 const { randomInt, randomUUID } = require('node:crypto');
 const { createQuery } = require('./market');
+const { entryText } = require('../entry');
 const local = 'http://127.0.0.1:8768';
 const pin = () => String(randomInt(10000000, 100000000));
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
-const help = '模拟盘指令\n状态、持仓、收益、行情、策略\n暂停模拟盘、恢复模拟盘（需确认）、取消\n市场指令示例：BTC 多空比、BTC 持仓分布、BTC 清算地图、ETH 巨鲸、SOL 挂单、BTC 市场分析\n私聊可问「我一共赚了多少」「分析 BTC 的多空力量」「回测 ETH 最近三个月双均线」。发送「清空对话」重置上下文。\n私聊可用「绑定群」「解绑群」。';
+const help = '模拟盘指令\n状态、持仓、收益、行情、策略\n暂停模拟盘、恢复模拟盘（需确认）、取消\n市场指令示例：BTC 多空比、BTC 持仓分布、BTC 清算地图、ETH 巨鲸、SOL 挂单、BTC 市场分析\n私聊可问「我一共赚了多少」「分析 BTC 的方向和入场区间」「回测 ETH 最近三个月双均线」。发送「清空对话」重置上下文。\n私聊可用「绑定群」「解绑群」。';
 
 async function paper(action = '', settings) {
   const options = { signal: AbortSignal.timeout(5000), redirect: 'error' };
@@ -58,8 +59,8 @@ async function chat(session, question) {
     body: JSON.stringify({ session, question }), signal: AbortSignal.timeout(175000), redirect: 'error'
   });
   if (!response.ok) throw new Error('助手不可用');
-  const { facts, analysis, notice, routed } = await response.json();
-  const parts = [...facts];
+  const { facts, analysis, notice, routed, setups = [] } = await response.json();
+  const parts = [...setups.map(entryText), ...facts];
   if (analysis) {
     parts.push('AI 解读 · ' + analysis.summary, '风险 · ' + analysis.risk);
     if (analysis.missing) parts.push('缺少信息 · ' + analysis.missing);

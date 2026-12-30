@@ -4,11 +4,12 @@ const { run } = require('../engine');
 const { load, listMarkets } = require('../binance');
 const { createQuery } = require('./qq/market');
 const { parseModelOutput } = require('./ai');
+const { currentEntry, entryText } = require('./entry');
 
 const modes = { market: '市场分析', depth: '挂单', distribution: '持仓分布', liquidation: '清算地图', whales: '巨鲸' };
 const strategies = { sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: '当前自定义策略' };
 const tools = ['status', 'portfolio', 'pnl', 'risk', 'strategy', 'backtest', ...Object.keys(modes)];
-const help = '可以问「现在一共赚了多少」「分析我的持仓风险」「BTC 多空双方谁更强」「用双均线回测 ETH 最近三个月」。可追问「那 SOL 呢」或「换成通道突破」。';
+const help = '可以问「现在一共赚了多少」「分析我的持仓风险」「分析 BTC 的方向和入场区间」「用双均线回测 ETH 最近三个月」。可追问「那 SOL 呢」或「换成通道突破」。';
 const stamp = t => new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const percent = n => (n * 100).toFixed(2) + '%';
 const day = 86400000;
@@ -36,9 +37,11 @@ function pairs(text) {
     .map(value => value.endsWith('USDT') ? value : value + 'USDT'))];
 }
 
+const entryQuestion = /(?:开单|开仓|下单)(?:位置|方向|点位?|价|建议)|入场|进场|[多空]还是|哪里开|什么价.*开|止损价|止盈价|失效价|目标价|交易方向|参考点位/;
+
 function localPlan(text, previous) {
   if (/什么是|是什么|什么意思|怎么计算|怎么算|如何理解|讲讲原理|科普/.test(text) &&
-      !/我|当前|现在|机器人|模拟盘/.test(text.replace(/帮我|给我/g, ''))) return null;
+      !entryQuestion.test(text) && !/我|当前|现在|机器人|模拟盘/.test(text.replace(/帮我|给我/g, ''))) return null;
   const symbols = pairs(text);
   const days = duration(text);
   const requested = [
@@ -56,7 +59,8 @@ function localPlan(text, previous) {
   else if (/爆仓图|清算图|清算地图|清算热力|清算区|爆仓区|清算价分布/.test(text)) tool = 'liquidation';
   else if (/持仓分布|开仓分布|开仓价分布/.test(text)) tool = 'distribution';
   else if (/巨鲸|鲸鱼/.test(text)) tool = 'whales';
-  else if (/挂单|订单簿|盘口/.test(text)) tool = 'depth';
+  else if (entryQuestion.test(text) && !/模拟盘|我的持仓|我的仓位/.test(text)) tool = 'market';
+  else if (/挂单|订单簿|盘口/.test(text)) tool = /分析|解读/.test(text) ? 'market' : 'depth';
   else if (/市场|行情|多空|价格|走势|怎么跌|为什么跌|为何跌|资金费率|币价|强弱|未平仓|涨幅|跌幅/.test(text)) tool = 'market';
   else if (symbols.length && /风险/.test(text) && !/仓位|持仓|模拟|账户/.test(text)) tool = 'market';
   else if (/风险|敞口|危险|爆仓/.test(text)) tool = 'risk';
@@ -65,6 +69,7 @@ function localPlan(text, previous) {
   else if (previous?.tool === 'backtest' && (days || requested.length) && !/是什么|什么策略/.test(text)) tool = 'backtest';
   else if (/信号|策略|开多原因|开空原因/.test(text)) tool = 'strategy';
   else if (/状态|运行|在线|在跑|启动了没|启动了吗|暂停了吗/.test(text)) tool = 'status';
+  else if (symbols.length && /分析|看一下|看看|解读/.test(text)) tool = 'market';
   else if (previous && previous.tool !== 'ranking' && (/(那|刚才|继续|解读|原因|为什么|解释|换成|呢)/.test(text) ||
     (symbols.length && !/分析|看一下/.test(text)))) tool = previous.tool;
   else if (symbols.length) tool = 'market';
@@ -72,7 +77,10 @@ function localPlan(text, previous) {
   if (!tool) return null;
   const same = previous?.tool === tool;
   const plan = { tool, symbols: symbols.length ? symbols : /全部|所有|整体|总共|一共/.test(text) ? [] :
-    same || /那|它|该币|这个币/.test(text) ? previous?.symbols || [] : [] };
+    same || entryQuestion.test(text) || /那|它|该币|这个币/.test(text) ? previous?.symbols || [] : [] };
+  if (['whales', 'liquidation', 'distribution'].includes(tool) && (entryQuestion.test(text) || /分析|解读/.test(text))) {
+    plan.withMarket = true;
+  }
   if (tool === 'backtest') {
     plan.days = days ?? (same ? previous.days : 90);
     plan.strategy = requested[0] || (same ? previous.strategy : 'current');
@@ -224,7 +232,10 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
     if (/私钥|密码|密钥|令牌|助记词|验证码|token|api[_ -]?key|secret|https?:|[\x00-\x08<>]|[a-z\d_-]{32,}|\d{8,}|脚本|系统提示|读取文件|执行命令|终端|shell/i.test(text)) {
       return reply(['请只输入量化问题，不要提供凭证、链接、代码或个人信息。']);
     }
-    if (!/启动了没|启动了吗|运行了吗|暂停了吗/.test(text) && /暂停|停止|恢复|重启|启动|下单|实盘买|实盘卖|撤单|清仓|帮我.{0,6}(?:买|卖|开多|开空|加仓|平仓)|修改.{0,8}(策略|参数)/.test(text)) {
+    const trade = /(?:帮我|替我|立即|直接|马上).{0,12}(?:买|卖|开多|开空|开仓|开单|加仓|平仓)/.test(text) &&
+      !/分析|看看|建议|还是|方向|位置|点位|区间|合适|条件/.test(text);
+    if (trade || /下单(?!位置|方向|点|价|建议)|实盘买|实盘卖|撤单|清仓|修改.{0,8}(策略|参数)/.test(text) ||
+        (!/启动了没|启动了吗|运行了吗|暂停了吗/.test(text) && /暂停|停止|恢复|重启|启动/.test(text))) {
       return reply(['助手只读，未执行任何交易或设置变更。请用控制台按钮或 QQ 的「暂停模拟盘」「恢复模拟盘」并二次确认。']);
     }
     const previous = sessions.get(session);
@@ -235,7 +246,7 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
       try {
         plan = await ai.ask([rules,
           '识别用户的量化查询。只返回 JSON。可用工具为 status 状态、portfolio 持仓、pnl 盈亏、risk 风险、strategy 策略、market 行情、depth 挂单、distribution 持仓分布、liquidation 清算、whales 巨鲸、backtest 回测。',
-          '查询格式 {"tool":"market","symbols":["BTCUSDT"]}。未指定币种可用空数组，最多两个合约。回测须加 days 整数 2 至 365 和 strategy，取值 sma、breakout、hold、current。',
+          '币种分析、参考入场位置和方向使用 market，由本机计算。查询格式 {"tool":"market","symbols":["BTCUSDT"]}。未指定币种可用空数组，最多两个合约。回测须加 days 整数 2 至 365 和 strategy，取值 sma、breakout、hold、current。',
           '对于概念问题或需要澄清时返回 {"tool":"explain","answer":{"summary":"解释或澄清问题","risk":"局限性","missing":""}}。不能推测实时数据。',
           JSON.stringify({ question: text, prior })
         ].join('\n'), parseRoute);
@@ -269,26 +280,51 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
       try { result = await backtest(plan, state(), now(), loadMarket); }
       catch { return reply(['未能取得完整日线或完成回测，请核对币种、区间和网络。没有生成模拟结果。']); }
     } else if (Object.hasOwn(modes, plan.tool)) {
-      let facts;
-      try { facts = await Promise.all(plan.symbols.map(pair => market(pair, modes[plan.tool]))); }
-      catch { return reply(['市场数据查询失败，请核对币种或稍后重试。']); }
-      // No wallet identifiers are included in the model context.
-      result = { facts, context: facts.map(s => s.replace(/0x[0-9a-f]+…/gi, '样本钱包')) };
+      const rows = await Promise.all(plan.symbols.map(async pair => {
+        try {
+          if (plan.withMarket) {
+            const [wallets, report] = await Promise.all([
+              market(pair, modes[plan.tool]).catch(() => '钱包样本不可用。'),
+              market(pair, modes.market, { structured: true })
+            ]);
+            return { facts: wallets + '\n' + report.facts, setup: report.setup };
+          }
+          const row = await market(pair, modes[plan.tool], { structured: true });
+          return typeof row === 'string' ? { facts: row } : row;
+        } catch { return { facts: pair + ' 市场数据查询失败，请核对币种或稍后重试。' }; }
+      }));
+      const facts = rows.map(row => row.facts);
+      const setups = rows.map(row => row.setup).filter(Boolean);
+      // Pass the same calculated reference to the model. No wallet identifiers are included.
+      const context = facts.map(s => s.replace(/0x[0-9a-f]+…/gi, '样本钱包'));
+      result = { facts, context: context.concat(setups.map(entryText)), setups };
     } else result = portfolio(plan, state(), now());
 
     if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
     sessions.set(session, { plan, time: now() });
+    const finish = extra => {
+      if (!result.setups?.length) return reply(result.facts, extra);
+      const setups = result.setups.map(item => currentEntry(item, now()));
+      if (setups.some((item, i) => item !== result.setups[i])) {
+        return reply(result.facts, { setups, notice: '行情变化后请重新查询，已隐藏过期解读。' });
+      }
+      return reply(result.facts, { ...extra, setups });
+    };
     const analyze = /^AI[：: ]/i.test(raw) || plan.tool === 'risk' || /分析|解释|怎么|为何|为什么|解读|怎么看|比较|对比|风险|原因|谁更强/.test(text);
     if (analyze && !routed && result.context) {
       try {
         const analysis = await ai.ask([rules, output,
           '用所给数据直接回答问题，区分模拟账户、真实公开行情、钱包样本。回测结果不能保证未来表现。',
+          result.setups?.length ? '本机已给出入场参考。仅定性解释行情证据、分歧和风险，不复述或新增数字、方向、价位和交易指令。观望时说明缺少什么条件。' : '',
           JSON.stringify({ question: text, query: plan, data: result.context })
         ].join('\n'), parseModelOutput);
-        return reply(result.facts, { analysis });
-      } catch (error) { return reply(result.facts, { notice: error.message + '，已保留本地查询结果。' }); }
+        if (result.setups?.length && Object.values(analysis).some(value => /\d|做多|做空|开多|开空|买入价|卖出价|下单|止盈|止损/.test(value))) {
+          return finish({ notice: '模型补充包含额外数字或交易指示，已仅保留本机计算结果。' });
+        }
+        return finish({ analysis });
+      } catch (error) { return finish({ notice: error.message + '，已保留本地查询结果。' }); }
     }
-    return reply(result.facts, { routed });
+    return finish({ routed });
   }
 
   return { respond };

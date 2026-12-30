@@ -140,7 +140,18 @@ function renderEvents() {
   }
 }
 
+function expireSetups() {
+  for (const item of get('chat-log').querySelectorAll('[data-expires]')) {
+    if (Date.now() < Number(item.dataset.expires)) continue;
+    delete item.dataset.expires;
+    item.className = 'chat-item setup wait';
+    item.querySelector('strong').textContent = item.dataset.pair + ' · 参考已过期';
+    item.querySelector('p').textContent = '请重新查询最新行情和入场条件。';
+  }
+}
+
 function renderAi() {
+  expireSetups();
   const info = state.ai || { enabled: false, results: [] };
   const list = get('ai-results');
   const enabled = info.enabled && info.provider === 'cursor-cli';
@@ -323,6 +334,14 @@ async function askAssistant(content) {
       message('AI 解读', [summary, '风险 · ' + risk, missing && '缺少信息 · ' + missing].filter(Boolean).join('\n'), 'analysis');
     }
     if (data.notice) message('提示', data.notice, 'warning');
+    for (const setup of data.setups || []) {
+      const item = message(setup.title, setup.detail, 'setup ' + setup.side);
+      if (setup.expiresAt) {
+        item.dataset.expires = setup.expiresAt;
+        item.dataset.pair = setup.pair;
+      }
+    }
+    expireSetups();
   } catch {
     message('未完成', '助手请求超时或服务离线，请检查本机服务。', 'warning');
   } finally {

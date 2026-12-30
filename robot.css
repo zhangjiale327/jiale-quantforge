@@ -46,6 +46,11 @@ td:first-child { font-weight: 650; }
 .chat-item.user { margin-left: 9%; background: #283323; }
 .chat-item.warning { color: #f5c27f; }
 .chat-item.pending { color: var(--muted); }
+.chat-item.setup { border-left: 3px solid var(--signal); --signal: var(--muted); }
+.chat-item.setup.long { --signal: var(--accent); }
+.chat-item.setup.short { --signal: var(--negative); }
+.chat-item.setup strong { font-size: 14px; color: var(--signal); }
+.chat-item.setup p::first-line { font-weight: 650; }
 #examples { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 0 12px; }
 #examples button { font-size: 12px; padding: 6px 10px; color: var(--text); background: #212822; border-radius: 6px; border: 1px solid #364135; }
 #examples button:hover { color: var(--accent); border-color: var(--accent); }

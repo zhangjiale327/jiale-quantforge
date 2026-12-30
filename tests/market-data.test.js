@@ -87,7 +87,7 @@ test('QQ 仅授权用户可查，市场指令复用默认钱包缓存且不触�
   const market = createQuery({
     sample: async () => { reads++; return walletData; },
     binance: async pair => ({ pair, global: [{ time: now, long: 0.4, short: 0.6 }] })
-  });
+  }, Date.now, async () => null);
   const commands = createCommands({ owner: 'owner' }, () => {}, { market, robot: async () => { paperCalls++; } });
   async function query(content, sender = 'owner') {
     let reply;

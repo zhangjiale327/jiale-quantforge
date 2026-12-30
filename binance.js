@@ -55,7 +55,10 @@ const BinanceMarket = (() => {
     return info.symbols.filter(item => item.status === 'TRADING' && (perpetual
       ? item.contractType === 'PERPETUAL' && item.marginAsset === 'USDT' && item.quoteAsset === 'USDT'
       : item.isSpotTradingAllowed === true))
-      .map(item => ({ symbol: item.symbol, base: item.baseAsset, quote: item.quoteAsset }))
+      .map(item => ({
+        symbol: item.symbol, base: item.baseAsset, quote: item.quoteAsset,
+        tickSize: item.filters?.find(filter => filter.filterType === 'PRICE_FILTER')?.tickSize
+      }))
       .sort((a, b) => a.symbol.localeCompare(b.symbol));
   }
 
