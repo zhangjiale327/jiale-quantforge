@@ -256,7 +256,7 @@ input[readonly] { opacity: .7; }
 @media (max-width: 800px) {
   .topbar { padding-top: 11px; flex-wrap: wrap; gap: 5px; }
   .topbar nav { order: 3; width: 100%; justify-content: center; gap: 6px; }
-  .topbar nav a { height: 42px; flex: 1; }
+  .topbar nav a { height: 42px; flex: 1; padding: 0; font-size: 13px; }
   .builder { grid-template-columns: minmax(0, 1fr); }
   .preview { position: static; }
 }

@@ -1,10 +1,11 @@
 'use strict';
 
 const { randomInt } = require('node:crypto');
+const { createQuery } = require('./market');
 const local = 'http://127.0.0.1:8768';
 const pin = () => String(randomInt(10000000, 100000000));
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
-const help = '模拟盘指令\n状态、持仓、收益、行情、策略\n暂停模拟盘、恢复模拟盘（需确认）、取消\n私聊可用「绑定群」「解绑群」。';
+const help = '模拟盘指令\n状态、持仓、收益、行情、策略\n暂停模拟盘、恢复模拟盘（需确认）、取消\n市场指令示例：BTC 多空比、BTC 持仓分布、BTC 清算地图、ETH 巨鲸、SOL 挂单、BTC 市场分析\n私聊可用「绑定群」「解绑群」。';
 
 async function paper(action = '', settings) {
   const options = { signal: AbortSignal.timeout(5000), redirect: 'error' };
@@ -51,7 +52,7 @@ function describe(command, state) {
   return lines.join('\n');
 }
 
-function createCommands(binding, save, { robot = paper, now = Date.now, code = pin } = {}) {
+function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createQuery() } = {}) {
   const seen = new Map();
   let pending, invite, pairing;
   let active = true;
@@ -79,6 +80,11 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     if (!group && command === '解绑群') {
       update({ group: null, member: null });
       return '群聊控制已关闭。';
+    }
+    const lookup = /^([\p{L}\p{N}]{1,32})\s*(多空比|持仓分布|清算地图|清算热力图|巨鲸|挂单|市场分析)$/u.exec(command);
+    if (lookup) {
+      try { return await market(lookup[1], lookup[2]); }
+      catch { return '市场数据查询失败，请检查币种或稍后重试。'; }
     }
     const action = /^(暂停|恢复)(交易|模拟盘|机器人)?$/.exec(command)?.[1];
     const confirm = /^确认\s*(\d{8})$/.exec(command);

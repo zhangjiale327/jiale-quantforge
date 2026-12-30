@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>市场情报 · QuantForge</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="market.css">
+  <script defer src="binance.js"></script>
+  <script defer src="market-picker.js"></script>
+  <script defer src="market-data.js"></script>
+  <script defer src="market-ui.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong><span class="brand-divider"></span><span>量化研究工作台</span></div>
+    <nav aria-label="工作台">
+      <a href="index.html#backtest">策略回测</a><a href="index.html#center">策略中心</a>
+      <a href="index.html#factory">策略工厂</a><a href="market.html" aria-current="page">市场情报</a>
+    </nav>
+    <a class="robot-link" href="robot.html">模拟机器人 →</a>
+  </header>
+  <main>
+    <div class="page-heading">
+      <div><h1>市场情报</h1><p>币安 USDT 永续合约 · Hyperliquid 公开钱包</p></div>
+      <form id="market-form">
+        <button type="button" id="choose" class="button secondary" aria-label="搜索币种">搜索币种</button>
+        <input id="symbol" aria-label="合约代码" value="BTCUSDT" maxlength="32" spellcheck="false" autocomplete="off">
+        <button class="button primary" id="refresh">刷新</button>
+        <label><input type="checkbox" id="auto" checked> 每分钟</label>
+      </form>
+    </div>
+    <p id="issue" class="negative" role="alert"></p>
+    <section class="panel ribbon" aria-label="币安合约摘要">
+      <div><small id="label">标记价格 · USDT</small><strong id="mark">—</strong><small id="quote-time"></small></div>
+      <div><small id="interest-label">未平仓量</small><strong id="interest">—</strong><small id="interest-delta"></small></div>
+      <div><small>最近资金费率</small><strong id="funding">—</strong><small>正值时多头支付空头</small></div>
+      <div><small>主动买入占比 · 5 分钟</small><strong id="buy-ratio">—</strong><small id="volume"></small></div>
+    </section>
+    <p id="warning" role="status" hidden></p>
+    <div class="layout">
+      <section class="panel distribution">
+        <div class="panel-heading">
+          <div><h2 id="asset">Hyperliquid</h2><p id="coverage" role="status"></p></div>
+          <button id="manage" class="text-button">管理样本</button>
+        </div>
+        <div class="toolbar">
+          <div class="chart-switch" id="tabs">
+            <button data-view="entry" aria-pressed="true">持仓分布</button>
+            <button data-view="liquidation" aria-pressed="false">清算热力图</button>
+            <button data-view="wallet" aria-pressed="false">巨鲸明细</button>
+          </div>
+          <select id="step" aria-label="价格分组">
+            <option value=".25">约 0.25% 一档</option><option value=".5">约 0.5% 一档</option>
+            <option value="1" selected>约 1% 一档</option><option value="2">约 2% 一档</option>
+            <option value="5">约 5% 一档</option>
+          </select>
+        </div>
+        <div id="totals"></div>
+        <div id="distribution"></div>
+        <p class="notes" id="sample-note"></p>
+      </section>
+      <aside>
+        <section class="panel">
+          <div class="panel-heading"><div><h2>币安多空比</h2><p id="ratio-time"></p></div><small>多 / 空</small></div>
+          <div id="ratios"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-heading"><div><h2>未平仓量变化</h2><p id="oi-caption"></p></div><strong id="oi-delta"></strong></div>
+          <div id="oi-chart"></div><p class="notes" id="oi-note"></p>
+        </section>
+      </aside>
+    </div>
+    <section class="panel">
+      <div class="panel-heading">
+        <div><h2>币安订单簿深度</h2><p id="book-caption"></p></div>
+        <div class="chart-switch" id="book-sort">
+          <button data-mode="price" aria-pressed="true">最优价</button>
+          <button data-mode="qty" aria-pressed="false">大额挂单</button>
+        </div>
+      </div>
+      <div id="depth"></div>
+      <div id="orders"></div>
+      <p class="notes">深度曲线按价格累计数量。挂单可随时撤销，买卖方向无法确定是开仓还是平仓。</p>
+    </section>
+    <details class="panel assumptions">
+      <summary>数据来源与计算方法</summary>
+      <p>币安提供合约标记价、最近资金费率、未平仓量、主动买卖量、多空比和订单簿。账户比按账户数计算，大户持仓比仅反映大户群体。主动买入占比按主动买量除以主动买卖总量计算。近 1 小时未平仓量变化达到 ±2% 或 5 分钟主动买卖任一侧占比达到 70% 时，页面显示提醒。</p>
+      <p>Hyperliquid 默认样本取自 2026-12-30 的公开排行榜，优先选择活跃且持有 BTC、ETH 或 SOL 的大额账户。数据仅代表查询成功的钱包，与币安全市场分开统计。只匹配同名币种，不合并不同倍数的合约。</p>
+      <p>按平均开仓价或清算价分组，区间含下限、不含上限。金额是当前仓位名义价值，清算价可能随保证金变化。切换币种可复用钱包快照。清算图保留本页最近 30 次成功采样，刷新页面后重建。时间均为北京时间。</p>
+    </details>
+  </main>
+  <dialog id="wallets" aria-label="管理公开钱包">
+    <form id="wallet-form">
+      <h2>管理公开钱包</h2>
+      <p>每行一个公开地址，最多 32 个。只在本浏览器保存，查询时发送给 Hyperliquid。请勿输入私钥或助记词。</p>
+      <textarea rows="10" id="addresses" aria-label="公开地址" spellcheck="false"></textarea>
+      <p class="negative" id="wallet-error" role="alert"></p>
+      <div class="toolbar"><button type="button" id="reset" class="text-button">填入默认样本</button>
+        <button type="button" id="cancel" class="button secondary">取消</button><button class="button primary">保存并刷新</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,87 @@
+:root { --buy: #50dfb2; --sell: #ff8696; }
+main { display: grid; gap: 16px; font-variant-numeric: tabular-nums; }
+.page-heading { margin: 0 0 6px; flex-wrap: wrap; }
+#market-form, .toolbar, .split, #totals { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#market-form label { display: flex; align-items: center; font-size: 12px; color: var(--muted); gap: 3px; }
+#auto { accent-color: var(--accent); height: 15px; width: 15px; margin: 0 4px; }
+#market-form label { white-space: nowrap; }
+#symbol { width: 145px; font-family: var(--mono); text-transform: uppercase; }
+.primary { min-height: 36px; width: auto; padding-inline: 17px; }
+#refresh { min-width: 78px; }
+#issue:empty { display: none; }
+#warning { color: #f6c984; font-size: 13px; }
+.ribbon, .layout, aside, #orders { display: grid; min-width: 0; }
+.ribbon { grid-template-columns: repeat(4, minmax(0,1fr)); padding: 16px 0; }
+.ribbon div { display: grid; gap: 5px; padding: 0 20px; overflow-wrap: anywhere; }
+.ribbon div + div { border-left: 1px solid var(--line); }
+.ribbon strong { font: 600 clamp(19px, 2vw, 30px)/1.4 var(--mono); letter-spacing: -.05em; }
+#mark, #oi-delta:not(.sell) { color: var(--accent); }
+.layout { grid-template-columns: minmax(0, 1.85fr) minmax(340px, 1fr); gap: 16px; align-items: start; }
+aside { gap: 16px; }
+.panel-heading { padding: 17px 18px 12px; flex-wrap: wrap; }
+.toolbar, #totals { justify-content: space-between; padding: 2px 18px 12px; }
+#step { width: auto; height: 32px; font-size: 12px; }
+#totals { font-size: 13px; }
+#distribution { max-height: 390px; overflow: auto; min-height: 275px; border-block: 1px solid var(--line); }
+.empty { padding: 90px 18px; text-align: center; color: var(--muted); }
+.band { margin: 0 17px; display: grid; grid-template-columns: minmax(100px,1fr) minmax(145px, 27%) minmax(100px,1fr); align-items: center; min-height: 33px; font-size: 12px; text-align: center; }
+.band.head { position: sticky; top: 0; background: var(--surface); color: var(--muted); z-index: 2; }
+.band > div { position: relative; line-height: 26px; }
+.band i { position: absolute; inset-block: 0; background: currentColor; opacity: .28; }
+.band span { position: relative; }
+.band .buy { text-align: right; padding-right: 9px; }
+.band .sell { text-align: left; padding-left: 9px; }
+.band .buy i { right: 0; border-radius: 4px 0 0 4px; }
+.band .sell i { left: 0; border-radius: 0 4px 4px 0; }
+.band:hover:not(.head), tbody tr:hover { background-color: #ffffff08; }
+.buy { color: var(--buy); }
+.sell { color: var(--sell); }
+.heat { display: grid; font-size: 12px; text-align: center; gap: 2px; }
+.heat small, .heat > span { padding: 7px 12px; position: sticky; background: var(--surface); z-index: 1; white-space: nowrap; }
+.heat small { top: 0; }
+.heat > span, .heat small:first-child { left: 0; }
+.heat small:first-child { z-index: 2; }
+.heat div { display: flex; background: #ffffff04; }
+.heat div span { flex: 1; padding: 6px 2px; border-radius: 3px; }
+.notes { font-size: 12px; color: var(--muted); padding: 12px 18px; line-height: 1.7; }
+#ratios { padding: 0 18px 20px; }
+.split { font-size: 13px; }
+.split small { margin-right: auto; }
+.split strong { font-weight: 550; }
+.track { margin: 8px 0 19px; overflow: hidden; height: 6px; background: var(--sell); border-radius: 3px; }
+.track:last-child { margin: 8px 0 0; }
+.track div { height: 100%; background: var(--buy); border-right: 3px solid var(--surface); }
+svg { width: 100%; display: block; height: 116px; }
+#oi-chart, #depth { padding: 0 18px; }
+#depth svg { height: 130px; }
+#orders { grid-template-columns: repeat(2, 1fr); gap: 4px; overflow-x: auto; }
+#orders tr { background: linear-gradient(to right, color-mix(in srgb,currentColor 10%,transparent) var(--weight),transparent var(--weight)); }
+#orders .buy tr { background-image: linear-gradient(to left, color-mix(in srgb,currentColor 10%,transparent) var(--weight),transparent var(--weight)); }
+#orders td:not(:first-child) { color: var(--text); }
+#orders :is(th,td):not(:first-child) { text-align: right; }
+#wallets { width: min(490px, 95vw); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 20px; }
+#wallets::backdrop { background: #000a; }
+#wallets p { margin: 14px 0; font-size: 13px; }
+textarea { width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line); padding: 10px; resize: vertical; font: 13px/1.6 var(--mono); }
+#wallets .toolbar { padding: 0; }
+#reset { margin-right: auto; }
+@media (max-width: 940px) {
+  .layout { grid-template-columns: minmax(0,1fr); }
+  aside { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ribbon { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 18px; }
+  .ribbon div:nth-child(3) { border-left: 0; }
+}
+@media (max-width: 720px) {
+  aside, #orders { grid-template-columns: minmax(0,1fr); }
+  #orders { gap: 12px; }
+  main { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .ribbon div { padding: 0 10px; }
+  .band { margin: 0 6px; grid-template-columns: 1fr 32% 1fr; font-size: 11px; overflow-wrap: anywhere; }
+  .toolbar, #totals, .panel-heading, .notes { padding-inline: 12px; }
+  .band .buy { padding-right: 4px; }
+  .band .sell { padding-left: 4px; }
+  #symbol { width: 106px; }
+  .chart-switch button { padding-inline: 7px; }
+  .topbar nav a { padding: 0; font-size: 13px; }
+  th, td { padding: 7px; }
+}

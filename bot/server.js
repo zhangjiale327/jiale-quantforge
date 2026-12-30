@@ -16,6 +16,7 @@ const port = 8768;
 const host = '127.0.0.1:' + port;
 const origin = 'http://' + host;
 const staticFiles = new Set([
+  'market.html', 'market-data.js', 'market-ui.js', 'market.css',
   'index.html', 'app.js', 'binance.js', 'engine.js', 'styles.css',
   'robot.html', 'robot-ui.js', 'robot.css', 'studio.js', 'market-picker.js',
   'strategies/rules.js', 'strategies/sma.js', 'strategies/breakout.js', 'strategies/hold.js'

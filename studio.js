@@ -472,7 +472,7 @@ function createStrategyStudio() {
 
   function navigate() {
     const page = ['#center', '#factory'].includes(location.hash) ? location.hash.slice(1) : 'backtest';
-    for (const link of document.querySelectorAll('.topbar nav a')) {
+    for (const link of document.querySelectorAll('.topbar nav a[href^="#"]')) {
       const id = link.hash.slice(1);
       byId(id).hidden = id !== page;
       if (id === page) link.setAttribute('aria-current', 'page');
