@@ -85,6 +85,26 @@
         </details>
       </section>
       <div class="results">
+        <section class="panel assistant" id="assistant" aria-labelledby="ask-heading">
+          <div class="panel-heading">
+            <div><h2 id="ask-heading"><span aria-hidden="true">✦</span> AI 量化助手</h2>
+              <p id="model-state">正在读取模型状态…</p></div>
+            <button type="button" class="text-button" id="clear-chat">清空对话</button>
+          </div>
+          <div id="chat-log" role="log" aria-label="量化对话" aria-live="polite"></div>
+          <div id="examples">
+            <button type="button">一共赚了多少？</button>
+            <button type="button">分析我的持仓风险</button>
+            <button type="button">比较 BTC 和 ETH 的多空比</button>
+            <button type="button">回测 ETH 近 90 天双均线</button>
+          </div>
+          <form id="ask-form">
+            <label class="sr-only" for="question">向量化助手提问</label>
+            <input type="text" id="question" required maxlength="300" autocomplete="off" placeholder="问行情、持仓、回测，或接着追问…">
+            <button id="ask" class="button primary" type="submit">发送 ↑</button>
+          </form>
+          <p class="source-hint">只读查询 · 复杂问题和分析会将问题及必要数据发给已配置的模型。请勿输入密钥。</p>
+        </section>
         <section class="panel">
           <div class="panel-heading"><div><h2>行情与持仓</h2><p id="last-scan"></p></div></div>
           <p id="feed-error" class="negative" role="alert" hidden></p>
@@ -95,6 +115,12 @@
             </table>
           </div>
           <details class="position-details"><summary>信号详情</summary><div id="reasons"></div></details>
+        </section>
+        <section class="panel">
+          <div class="panel-heading">
+            <div><h2>自动行情解读</h2><p id="ai-status">默认关闭。开启后仅解释涨跌提醒和策略信号，不参与交易决策。</p></div>
+          </div>
+          <ol id="ai-results"></ol>
         </section>
         <section class="panel">
           <div class="panel-heading">

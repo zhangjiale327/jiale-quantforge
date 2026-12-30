@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { initialState, scan, validate } = require('./robot.js');
 const { makeChannels, notificationText } = require('./notify.js');
+const { createAiService } = require('./ai.js');
+const { createAssistant } = require('./assistant.js');
 
 const root = path.resolve(__dirname, '..');
 const dataDir = path.join(root, '.quantforge');
@@ -12,6 +14,21 @@ const stateFile = path.join(dataDir, 'paper.json');
 const envFile = path.join(root, '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 const channels = makeChannels(process.env);
+const ai = createAiService({
+  dataDir,
+  env: process.env,
+  async onResult(result) {
+    if (!ai.config.notify || !channels.length || result.status !== 'ready') return;
+    const text = [
+      'QuantForge · AI 解读补充',
+      result.symbol,
+      result.output.summary,
+      result.output.risk,
+      result.output.missing
+    ].filter(Boolean).join('\n');
+    await Promise.allSettled(channels.map(channel => channel.send(text)));
+  }
+});
 const port = 8768;
 const host = '127.0.0.1:' + port;
 const origin = 'http://' + host;
@@ -25,6 +42,7 @@ const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 const interval = 60000;
 let state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : initialState();
 validate(state.settings);
+const assistant = createAssistant({ ai, state: () => state });
 let busy = false;
 let nextScan = 0;
 
@@ -40,10 +58,12 @@ async function tick() {
   busy = true;
   nextScan = Date.now() + interval;
   try {
+    const previous = state;
     const updated = await scan(state);
     if (!state.running) return;
     const events = updated.events.filter(event => !state.events.includes(event));
     save(updated);
+    ai.consider({ previous, updated, events });
     if (!events.length || !channels.length) return;
 
     const outcomes = await Promise.allSettled(channels.map(channel => channel.send(notificationText(events))));
@@ -77,12 +97,16 @@ function start(settings) {
     fs.copyFileSync(stateFile, path.join(dataDir, 'paper-' + Date.now() + '.json'), fs.constants.COPYFILE_EXCL);
   }
   const next = changed ? initialState(config) : { ...state, settings: config };
+  if (changed) ai.discard();
   save({ ...next, running: true, errors: {} });
   runTick();
 }
 
 function status() {
-  return { ...state, busy, nextScan: state.running ? nextScan : null, channels: channels.map(channel => channel.name) };
+  return {
+    ...state, busy, nextScan: state.running ? nextScan : null,
+    channels: channels.map(channel => channel.name), ai: ai.snapshot()
+  };
 }
 
 function json(response, code, value) {
@@ -124,12 +148,17 @@ async function handle(request, response) {
       if (size > 16384) return json(response, 413, { error: '配置过长。' });
       buffers.push(chunk);
     }
+    if (pathname === '/api/assistant') {
+      const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      return json(response, 200, await assistant.respond(data));
+    }
     if (pathname === '/api/robot/start') {
       start(JSON.parse(Buffer.concat(buffers).toString('utf8')));
       return json(response, 200, status());
     }
     if (pathname === '/api/robot/pause') {
       save({ ...state, running: false });
+      ai.discard();
       return json(response, 200, status());
     }
   }

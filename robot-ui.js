@@ -140,6 +140,50 @@ function renderEvents() {
   }
 }
 
+function renderAi() {
+  const info = state.ai || { enabled: false, results: [] };
+  const list = get('ai-results');
+  const enabled = info.enabled && info.provider === 'cursor-cli';
+  get('model-state').textContent = enabled
+    ? (info.model || 'Cursor CLI') + ' · 今日调用 ' + info.attempts + '/' + info.dailyLimit + ' · 与自动解读共享'
+    : '本机查询模式 · 未启用真实模型';
+  list.replaceChildren();
+  get('ai-status').textContent = info.enabled
+    ? `已开启 · 今日尝试 ${info.attempts || 0}/${info.dailyLimit || 10} 次 · 群通知${info.notify ? '开启' : '关闭'}`
+    : '默认关闭。开启后仅解释涨跌提醒和策略信号，不参与交易决策。';
+  const results = info.results || [];
+  if (!results.length) {
+    const item = document.createElement('li');
+    item.className = 'empty';
+    item.textContent = info.enabled ? '暂无解读。出现涨跌提醒或策略信号后才会分析。' : 'AI 解读未启用。';
+    list.append(item);
+    return;
+  }
+  for (const result of results) {
+    const item = document.createElement('li');
+    const stamp = document.createElement('time');
+    stamp.textContent = dateTime(result.eventTime);
+    const symbol = document.createElement('strong');
+    symbol.textContent = result.symbol;
+    const detail = document.createElement('div');
+    if (result.status === 'ready' && result.output) {
+      detail.textContent = result.output.summary;
+      const risk = document.createElement('small');
+      risk.textContent = '风险：' + result.output.risk + (result.output.missing ? ' · 缺失：' + result.output.missing : '');
+      detail.append(risk);
+    } else {
+      detail.textContent = result.reason || '解读失败';
+      detail.className = 'negative';
+    }
+    const meta = document.createElement('small');
+    meta.textContent = '生成于 ' + dateTime(result.generatedAt) + ' · ' +
+      (result.status === 'ready' ? '已完成' : result.status === 'skipped' ? '已跳过' : '失败');
+    detail.append(meta);
+    item.append(stamp, symbol, detail);
+    list.append(item);
+  }
+}
+
 function render(data) {
   const reset = !state || state.running !== data.running ||
     JSON.stringify(data.settings) !== JSON.stringify(state.settings);
@@ -165,6 +209,7 @@ function render(data) {
     updateFields();
   }
   renderPositions();
+  renderAi();
   renderEvents();
 }
 
@@ -234,3 +279,62 @@ if (location.origin === 'http://127.0.0.1:8768') {
   get('state').textContent = '本机运行';
   get('offline').hidden = false;
 }
+
+const session = crypto.randomUUID();
+const chat = get('chat-log');
+const question = get('question');
+let asking = false;
+
+function message(label, value, type) {
+  const item = document.createElement('div');
+  item.className = 'chat-item ' + type;
+  const title = document.createElement('strong');
+  title.textContent = label;
+  const body = document.createElement('p');
+  body.textContent = value;
+  item.append(title, body);
+  chat.append(item);
+  while (chat.children.length > 60) chat.firstElementChild.remove();
+  chat.scrollTop = chat.scrollHeight;
+  return item;
+}
+
+async function askAssistant(content) {
+  if (!content || asking) return;
+  const clear = content === '清空对话';
+  asking = true;
+  for (const button of get('assistant').querySelectorAll('button')) button.disabled = true;
+  if (!clear) {
+    message('你', content, 'user');
+    question.value = '';
+  }
+  const pending = message('QuantForge', clear ? '正在清除上下文…' : '正在核对数据，请稍候…', 'pending');
+  try {
+    const response = await fetch('/api/assistant', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session, question: content }), signal: AbortSignal.timeout(175000)
+    });
+    const data = await response.json();
+    if (!response.ok) { message('未完成', data.error, 'warning'); return; }
+    if (clear) chat.replaceChildren();
+    if (data.facts.length) message(data.routed ? 'AI 识别 · 本机查询' : '本机查询', data.facts.join('\n'), 'facts');
+    if (data.analysis) {
+      const { summary, risk, missing } = data.analysis;
+      message('AI 解读', [summary, '风险 · ' + risk, missing && '缺少信息 · ' + missing].filter(Boolean).join('\n'), 'analysis');
+    }
+    if (data.notice) message('提示', data.notice, 'warning');
+  } catch {
+    message('未完成', '助手请求超时或服务离线，请检查本机服务。', 'warning');
+  } finally {
+    pending.remove();
+    asking = false;
+    for (const button of get('assistant').querySelectorAll('button')) button.disabled = false;
+    question.focus({ preventScroll: true });
+  }
+}
+
+get('examples').onclick = event => {
+  if (event.target.tagName === 'BUTTON') { question.value = event.target.textContent; question.focus(); }
+};
+get('ask-form').onsubmit = event => { event.preventDefault(); askAssistant(question.value.trim()); };
+get('clear-chat').onclick = () => askAssistant('清空对话');
