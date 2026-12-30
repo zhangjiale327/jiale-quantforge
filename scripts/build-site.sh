@@ -3,5 +3,5 @@ set -eu
 
 cd "$(dirname "$0")/.."
 mkdir -p dist/strategies
-cp index.html styles.css engine.js binance.js studio.js app.js robot.html robot.css robot-ui.js dist/
+cp index.html styles.css engine.js binance.js market-picker.js studio.js app.js robot.html robot.css robot-ui.js dist/
 cp strategies/*.js dist/strategies/

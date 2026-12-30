@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="robot.css">
   <script defer src="strategies/rules.js"></script>
+  <script defer src="binance.js"></script>
+  <script defer src="market-picker.js"></script>
   <script defer src="robot-ui.js"></script>
 </head>
 <body>
@@ -30,7 +32,8 @@
         <h2>监控设置</h2>
         <form id="settings">
           <fieldset id="inputs">
-            <label class="source-field">合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="320" spellcheck="false"></label>
+            <label class="source-field">合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="340" spellcheck="false"></label>
+            <button id="search-market" type="button" class="button secondary search-market">搜索并选择合约</button>
             <label class="source-field">24 小时涨跌提醒（±%）<input name="threshold" type="number" min="0.01" max="1000" step="any" required></label>
             <label class="source-field">日线策略
               <select name="strategy">

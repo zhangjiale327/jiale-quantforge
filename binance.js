@@ -1,7 +1,6 @@
 'use strict';
 
 const BinanceMarket = (() => {
-  const engine = typeof module === 'undefined' ? QuantEngine : require('./engine.js');
   const spotEndpoint = 'https://data-api.binance.vision/api/v3/';
   const futuresEndpoint = 'https://fapi.binance.com/fapi/v1/';
   const hour = 3600000;
@@ -47,7 +46,21 @@ const BinanceMarket = (() => {
     return response.json();
   }
 
+  async function listMarkets(market, signal) {
+    if (!['spot', 'perpetual'].includes(market)) throw new Error('请选择币安市场。');
+    const perpetual = market === 'perpetual';
+    const endpoint = perpetual ? futuresEndpoint : spotEndpoint;
+    const info = await get(endpoint, 'exchangeInfo', {}, signal);
+    if (!Array.isArray(info.symbols)) throw new Error('币安返回的市场目录格式有误。');
+    return info.symbols.filter(item => item.status === 'TRADING' && (perpetual
+      ? item.contractType === 'PERPETUAL' && item.marginAsset === 'USDT' && item.quoteAsset === 'USDT'
+      : item.isSpotTradingAllowed === true))
+      .map(item => ({ symbol: item.symbol, base: item.baseAsset, quote: item.quoteAsset }))
+      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+  }
+
   async function dailyBars(request, path, symbol, from, until) {
+    const engine = typeof module === 'undefined' ? QuantEngine : require('./engine.js');
     const csv = ['date,open,high,low,close'];
     for (let since = from; since < until; since += pageSize * day) {
       const next = Math.min(since + pageSize * day, until);
@@ -148,7 +161,7 @@ const BinanceMarket = (() => {
     if (!['spot', 'perpetual'].includes(market)) throw new Error('请选择现货或 USDT 本位永续合约。');
     const perpetual = market === 'perpetual';
     const pair = symbol.trim().toUpperCase();
-    if (!/^[A-Z0-9]{2,32}$/.test(pair)) throw new Error('请输入币安交易对代码，例如 BTCUSDT。');
+    if (!/^[\p{L}\p{N}]{2,32}$/u.test(pair)) throw new Error('请输入币安交易对代码，例如 BTCUSDT。');
     const startTime = timestamp(start);
     const endTime = timestamp(end);
     if (startTime >= endTime) throw new Error('回测区间至少需要两个日期。');
@@ -252,7 +265,7 @@ const BinanceMarket = (() => {
     return snapshot;
   }
 
-  return { load, lastClosedDay, futuresFeed };
+  return { load, lastClosedDay, futuresFeed, listMarkets };
 })();
 
 if (typeof module !== 'undefined') module.exports = BinanceMarket;

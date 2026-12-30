@@ -28,7 +28,7 @@ function validate(input) {
   }
   const { symbols, threshold } = config;
   if (!Array.isArray(symbols) || symbols.length < 1 || symbols.length > 10 ||
-      new Set(symbols).size !== symbols.length || symbols.some(s => typeof s !== 'string' || !/^[A-Z0-9]{1,26}USDT$/.test(s))) {
+      new Set(symbols).size !== symbols.length || symbols.some(s => typeof s !== 'string' || !/^[\p{L}\p{N}]{1,28}USDT$/u.test(s))) {
     throw new Error('请填写 1 至 10 个不同的 USDT 永续合约代码。');
   }
   if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1000) throw new Error('涨跌阈值须大于 0 且不超过 1000%。');

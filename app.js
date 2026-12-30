@@ -465,6 +465,15 @@ byId('binance-market').addEventListener('change', () => {
   cancelBinanceRequest();
   showDemo();
 });
+MarketPicker.bind(byId('search-market'), {
+  market: () => byId('binance-market').value,
+  selected: () => [byId('binance-symbol').value.trim().toUpperCase()],
+  select(symbol) {
+    const field = byId('binance-symbol');
+    field.value = symbol;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+});
 byId('load-binance').addEventListener('click', loadBinance);
 byId('binance-symbol').addEventListener('keydown', event => {
   if (event.key !== 'Enter') return;

@@ -17,7 +17,7 @@ const host = '127.0.0.1:' + port;
 const origin = 'http://' + host;
 const staticFiles = new Set([
   'index.html', 'app.js', 'binance.js', 'engine.js', 'styles.css',
-  'robot.html', 'robot-ui.js', 'robot.css', 'studio.js',
+  'robot.html', 'robot-ui.js', 'robot.css', 'studio.js', 'market-picker.js',
   'strategies/rules.js', 'strategies/sma.js', 'strategies/breakout.js', 'strategies/hold.js'
 ]);
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };

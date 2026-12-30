@@ -190,6 +190,15 @@ async function refresh(action = '') {
   }
 }
 
+MarketPicker.bind(get('search-market'), {
+  market: () => 'perpetual',
+  selected: () => fields.symbols.value.toUpperCase().trim().split(/[，,\s]+/).filter(Boolean),
+  limit: 10,
+  select(symbols) {
+    fields.symbols.value = symbols.join(', ');
+    fields.symbols.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+});
 form.addEventListener('input', updateFields);
 form.addEventListener('submit', async event => {
   event.preventDefault();
