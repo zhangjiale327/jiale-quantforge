@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomInt, randomUUID } = require('node:crypto');
+const { randomInt, createHmac } = require('node:crypto');
 const { createLocalQuery } = require('./market');
 const { formatAssistant, help } = require('./format');
 const { riskSummary, resumeBlock } = require('../risk');
@@ -73,7 +73,9 @@ async function chat(session, question) {
 }
 
 function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createLocalQuery(), ask = chat } = {}) {
-  const session = randomUUID();
+  // Stable across gateway restarts. Never pass QQ identifiers to the assistant.
+  const sessionFor = (group, sender) => 'qq_' + createHmac('sha256', binding.appSecret || '')
+    .update(JSON.stringify([binding.appId, binding.owner, group, sender])).digest('hex');
   const seen = new Map();
   let pending, invite, pairing;
   let active = true;
@@ -87,7 +89,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     pending = invite = pairing = null;
   }
 
-  async function execute(command, group) {
+  async function execute(command, group, sender) {
     if (command === '取消') {
       pending = null;
       if (!group) invite = null;
@@ -115,7 +117,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     if (!action && !confirm && !['状态', '持仓', '收益', '策略', '行情', '风控'].includes(command)) {
       if (group || !command || /^(帮助|菜单|help|实盘|确认|绑定|解绑|取消)/i.test(command)) return help;
       if (command.length > 300) return '请将问题控制在 300 字以内。';
-      try { return await ask(session, command); }
+      try { return await ask(sessionFor(group, sender), command); }
       catch { return '量化助手暂时不可用，请检查本机服务。仍可发送「帮助」查看固定指令。'; }
     }
     if (confirm && (!current(pending) || pending.group !== group || pending.code !== confirm[1])) {
@@ -175,7 +177,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
         update({ group, member: sender });
         text = '群聊已绑定。只有绑定人可用指令，群内回复对所有人可见。';
       } else {
-        text = await execute(command, group);
+        text = await execute(command, group, sender);
       }
     } catch {
       text = '操作结果未确认，请检查本机模拟盘和 QQ 连接页。';

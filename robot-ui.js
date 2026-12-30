@@ -524,7 +524,18 @@ if (location.origin === 'http://127.0.0.1:8768') {
   get('offline').hidden = false;
 }
 
-const session = crypto.randomUUID();
+const chatSessionKey = 'quantforge.assistant.session.v1';
+function browserSession() {
+  const fresh = crypto.randomUUID();
+  if (location.origin !== 'http://127.0.0.1:8768') return fresh;
+  try {
+    const previous = localStorage.getItem(chatSessionKey);
+    if (/^[a-f0-9-]{36}$/.test(previous)) return previous;
+    localStorage.setItem(chatSessionKey, fresh);
+  } catch { /* Storage blocked: keep this page usable with a temporary session. */ }
+  return fresh;
+}
+const session = browserSession();
 const chat = get('chat-log');
 const question = get('question');
 let asking = false;
@@ -542,6 +553,28 @@ function message(label, value, type) {
   chat.scrollTop = chat.scrollHeight;
   return item;
 }
+
+async function restoreChat() {
+  if (location.origin !== 'http://127.0.0.1:8768') return;
+  try {
+    const response = await fetch('/api/assistant/history', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session }), signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok || asking || chat.childElementCount) return;
+    const { turns, ttlMinutes, warning } = await response.json();
+    if (asking || chat.childElementCount) return;
+    get('chat-memory').textContent = '本机保留最近 10 轮摘要，闲置 ' + ttlMinutes + ' 分钟后自动清除。';
+    for (const turn of turns) {
+      message('你 · ' + dateTime(turn.time), turn.question, 'user');
+      message('历史摘要', turn.summary || '已查询 ' + turn.topic + '，请重新查询最新数据。', 'facts');
+    }
+    if (turns.length) message('QuantForge', '已恢复上次对话，历史内容仅供回顾。行情与入场位置请重新查询。', 'warning');
+    if (warning) message('提示', warning, 'warning');
+  } catch { /* A slow history request should never block sending a question. */ }
+}
+
+restoreChat();
 
 async function askAssistant(content) {
   if (!content || asking) return;

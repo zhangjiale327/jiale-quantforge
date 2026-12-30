@@ -1,5 +1,6 @@
 'use strict';
 
+const { createSessions } = require('./assistant-sessions');
 const { shared, ttl } = require('../market-cache');
 const { run } = require('../engine');
 const { load, listMarkets } = require('../binance');
@@ -224,8 +225,8 @@ const rules = [
 ].join('\n');
 const output = '输出一个纯 JSON 对象，恰好包含三个字符串字段 summary、risk、missing，每项 160 字以内。没有缺失项时 missing 为空。';
 
-function createAssistant({ ai, state, market = createQuery(), loadMarket = load, now = Date.now }) {
-  const sessions = new Map();
+function createAssistant({ ai, state, dataDir, ttlMinutes, market = createQuery(), loadMarket = load, now = Date.now }) {
+  const sessions = createSessions({ dataDir, now, ttlMinutes });
   const busy = new Set();
 
   async function respond({ session, question }) {
@@ -241,7 +242,10 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
   async function answer(session, raw) {
     const text = raw.replace(/^AI[：: ]+/i, '').trim();
     const reply = (facts, extra = {}) => ({ facts, ...extra });
-    if (text === '清空对话') { sessions.delete(session); return reply(['已清除本次对话上下文。']); }
+    if (text === '清空对话') {
+      return sessions.clear(session) ? reply(['已清除本次对话上下文。']) :
+        reply(['已清除内存中的对话，磁盘清理失败，请检查目录权限并重试。']);
+    }
     if (!text || /^(帮助|你好|使用说明|能做什么)[？?！!]*$/.test(text)) return reply([help]);
     if (/私钥|密码|密钥|令牌|助记词|验证码|token|api[_ -]?key|secret|https?:|[\x00-\x08<>]|[a-z\d_-]{32,}|\d{8,}|脚本|系统提示|读取文件|执行命令|终端|shell/i.test(text)) {
       return reply(['请只输入量化问题，不要提供凭证、链接、代码或个人信息。']);
@@ -252,8 +256,8 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
         (!/启动了没|启动了吗|运行了吗|暂停了吗/.test(text) && /暂停|停止|恢复|重启|启动/.test(text))) {
       return reply(['助手只读，未执行任何交易或设置变更。请用控制台按钮或 QQ 的「暂停模拟盘」「恢复模拟盘」并二次确认。']);
     }
-    const previous = sessions.get(session);
-    const prior = previous && now() - previous.time < 900000 ? previous.plan : null;
+    const fresh = sessions.get(session);
+    const prior = fresh?.plan || null;
     let plan = localPlan(text, prior);
     let routed = false;
     if (!plan) {
@@ -262,9 +266,9 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
           '识别用户的量化查询。只返回 JSON。可用工具为 status 状态、portfolio 持仓、pnl 盈亏、risk 风险、strategy 策略、market 行情、depth 挂单、distribution 持仓分布、liquidation 清算、whales 巨鲸、backtest 回测。',
           '币种分析、参考入场位置和方向使用 market，由本机计算。查询格式 {"tool":"market","symbols":["BTCUSDT"]}。未指定币种可用空数组，最多两个合约。回测须加 days 整数 2 至 365 和 strategy，取值 sma、breakout、hold、current。',
           '对于概念问题或需要澄清时返回 {"tool":"explain","answer":{"summary":"解释或澄清问题","risk":"局限性","missing":""}}。不能推测实时数据。',
-          JSON.stringify({ question: text, prior })
+          JSON.stringify({ question: text, prior, last: fresh?.last || '', reply: fresh?.reply || '' })
         ].join('\n'), parseRoute);
-        if (plan.explanation) return reply([], { analysis: plan.explanation });
+        if (plan.explanation) return sessions.remember(session, prior, text, reply([], { analysis: plan.explanation }));
         routed = true;
       } catch (error) { return reply([help], { notice: error.message }); }
     }
@@ -314,15 +318,14 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
       result = { facts, context: context.concat(setups.map(entryText)), setups };
     } else result = portfolio(plan, state(), now());
 
-    if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
-    sessions.set(session, { plan, time: now() });
     const finish = extra => {
-      if (!result.setups?.length) return reply(result.facts, extra);
+      const remember = response => sessions.remember(session, plan, text, response);
+      if (!result.setups?.length) return remember(reply(result.facts, extra));
       const setups = result.setups.map(item => currentEntry(item, now()));
       if (setups.some((item, i) => item !== result.setups[i])) {
-        return reply(result.facts, { setups, notice: '行情变化后请重新查询，已隐藏过期解读。' });
+        return remember(reply(result.facts, { setups, notice: '行情变化后请重新查询，已隐藏过期解读。' }));
       }
-      return reply(result.facts, { ...extra, setups });
+      return remember(reply(result.facts, { ...extra, setups }));
     };
     const analyze = /^AI[：: ]/i.test(raw) || plan.tool === 'risk' || /分析|解释|怎么|为何|为什么|解读|怎么看|比较|对比|风险|原因|谁更强/.test(text);
     if (analyze && !routed && result.context) {
@@ -341,7 +344,7 @@ function createAssistant({ ai, state, market = createQuery(), loadMarket = load,
     return finish({ routed });
   }
 
-  return { respond };
+  return { respond, history: sessions.history, prune: sessions.prune };
 }
 
 module.exports = { createAssistant, parseRoute, localPlan };

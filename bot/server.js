@@ -47,7 +47,8 @@ const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 const interval = 60000;
 let state = fs.existsSync(stateFile) ? restoreState(JSON.parse(fs.readFileSync(stateFile, 'utf8'))) : initialState(scalpDefaults);
 const shouldScan = () => state.running || state.risk.pending?.length > 0;
-const assistant = createAssistant({ ai, state: () => state });
+const assistant = createAssistant({ ai, state: () => state, dataDir, ttlMinutes: process.env.QF_CHAT_TTL_MINUTES });
+setInterval(assistant.prune, 60000).unref();
 let busy = false;
 let nextScan = 0;
 
@@ -175,6 +176,10 @@ async function handle(request, response) {
       const result = await marketRequest(data, controller.signal);
       if (!response.destroyed) json(response, 200, result);
       return;
+    }
+    if (pathname === '/api/assistant/history') {
+      const { session } = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      return json(response, 200, assistant.history(session));
     }
     if (pathname === '/api/assistant') {
       const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
