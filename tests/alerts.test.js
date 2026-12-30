@@ -32,6 +32,7 @@ test('两个市场独立采样，预警交给通知渠道，失败可查', async
       if (url.endsWith('exchangeInfo')) return Response.json({ symbols: [{ symbol, [coin ? 'contractStatus' : 'status']: 'TRADING' }] });
       return Response.json([{ symbol, price: time >= 300000 ? 111 : 100 }]);
     },
+    analyze: async alert => `方向 观望 · ${alert.symbol} 尚待确认`,
     async notify(text) { sent.push(text); }
   });
   for (let i = 0; i <= 30; i++) {
@@ -42,6 +43,7 @@ test('两个市场独立采样，预警交给通知渠道，失败可查', async
   assert.equal(sent.length, 1);
   assert.match(sent[0], /AAAUSDT.*U本位.*11\.00%/);
   assert.match(sent[0], /BBBUSD_PERP.*币本位.*11\.00%/);
+  assert.match(sent[0], /方向 观望 · AAAUSDT 尚待确认/);
   assert.equal(monitor.snapshot().coverage.reduce((total, item) => total + item.ready, 0), 2);
   assert.equal(monitor.snapshot().delivery, '已发送到绑定群');
   monitor.stop();
@@ -99,4 +101,41 @@ test('控制台修改阈值后写入本机设置，重启仍使用该值', t => 
   const restarted = createBridge(options);
   assert.equal(restarted.act('/status').monitor.threshold, 5.5);
   restarted.stop();
+});
+
+test('群预警基于已收盘 K 线提供方向、防守价和盘口数据，行情缺失时保留基础告警', async () => {
+  const { analyzeAlert } = require('../bot/qq/alert-analysis');
+  const time = Date.UTC(2026, 11, 30, 8);
+  const frames = { '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
+  const alert = { symbol: 'AAAUSDT', market: 'U本位', time, price: 130, previousPrice: 125, change: 4, threshold: 3 };
+  const request = async address => {
+    const url = new URL(address);
+    assert.equal(url.searchParams.get('symbol'), alert.symbol);
+    if (url.pathname.endsWith('/klines')) {
+      const step = frames[url.searchParams.get('interval')];
+      const end = Number(url.searchParams.get('endTime')) + 1;
+      assert.equal(end, Math.floor(time / step) * step);
+      return Response.json(Array.from({ length: 30 }, (_, i) => {
+        const start = end - (30 - i) * step;
+        return [start, 100 + i, 101 + i, 99 + i, 100 + i, 100, start + step - 1, 0, 0, 60];
+      }));
+    }
+    if (url.pathname.endsWith('/depth')) return Response.json({ T: time, bids: [[129, 6]], asks: [[131, 4]] });
+    if (url.pathname.endsWith('/premiumIndex')) return Response.json({
+      symbol: alert.symbol, time, markPrice: 129, indexPrice: 128, lastFundingRate: 0.0001
+    });
+    return new Response('', { status: 503 });
+  };
+  const analysis = await analyzeAlert(alert, { request, now: () => time });
+  assert.match(analysis, /方向 偏多/);
+  assert.match(analysis, /多头防线 117/);
+  assert.match(analysis, /空头防线 130/);
+  assert.match(analysis, /主动买\/卖 60\.0% \/ 40\.0%/);
+  assert.match(analysis, /前20档买量占 60\.0%/);
+  assert.match(analysis, /资金费率 0\.0100%/);
+  assert.match(analysis, /暂无数据/);
+  const missing = await analyzeAlert(alert, { request: async () => new Response('', { status: 503 }), now: () => time });
+  assert.match(missing, /方向 观望/);
+  assert.match(missing, /多空防线 暂无可用价位/);
+  assert.doesNotMatch(missing, /多头防线 \d|空头防线 \d/);
 });

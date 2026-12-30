@@ -48,6 +48,7 @@ async function refresh(action = 'status', data = {}) {
     const alert = monitor?.lastAlert;
     get('market-monitor-alert').textContent = alert
       ? `最近预警 ${alert.symbol} +${alert.change.toFixed(2)}% · ${monitor.delivery}` : '暂无本轮预警';
+    get('alert-analysis').textContent = alert?.analysis || '';
   } catch (error) {
     if (id === sequence && action === 'monitor-threshold') {
       get('monitor-settings-status').textContent = error.message || '保存失败';

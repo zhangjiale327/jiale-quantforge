@@ -1,7 +1,9 @@
 'use strict';
 
+const { analyzeAlert } = require('./alert-analysis');
 const { exchangeInfo } = require('../../binance');
 const { create, shared } = require('../../market-cache');
+
 const markets = [
   { id: 'usd', label: 'U本位', catalog: 'https://fapi.binance.com/fapi/v1/exchangeInfo',
     prices: 'https://fapi.binance.com/fapi/v2/ticker/price' },
@@ -12,6 +14,8 @@ const interval = 10000;
 const windowMs = 5 * 60000;
 const maxGap = 25000;
 const defaultThreshold = 3;
+const maxMessageLength = 1600;
+const analysisMaxAge = 90 * 1000;
 
 function validateThreshold(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value > 1000) {
@@ -53,7 +57,7 @@ function createDetector(initialThreshold = defaultThreshold) {
       const above = change >= threshold - 1e-10;
       if (above && !state.above) {
         alerts.push({ market: market.label, symbol: row.symbol, time, price, previousPrice: baseline.price,
-          previousTime: baseline.time, change, threshold });
+          previousTime: baseline.time, change, threshold, product: symbols.get?.(row.symbol) });
       }
       state.above = above;
     }
@@ -68,11 +72,14 @@ function createDetector(initialThreshold = defaultThreshold) {
 function formatAlerts(alerts) {
   const time = new Date(alerts[0].time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
   return ['🚨 币安全市场合约涨幅预警', `滚动5分钟涨幅达到${alerts[0].threshold}%`, time + '（北京时间）', '',
-    ...alerts.map(alert => `${alert.symbol} · ${alert.market} · +${alert.change.toFixed(2)}%\n${alert.previousPrice} → ${alert.price}`)]
-    .join('\n');
+    ...alerts.map(alert => [
+      `${alert.symbol} · ${alert.market} · +${alert.change.toFixed(2)}%`,
+      `${alert.previousPrice} → ${alert.price}`,
+      alert.analysis
+    ].filter(Boolean).join('\n'))].join('\n\n');
 }
 
-function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStart = true,
+function createMarketMonitor({ notify, analyze = analyzeAlert, request = fetch, now = Date.now, autoStart = true,
   threshold: initialThreshold = defaultThreshold } = {}) {
   let threshold = validateThreshold(initialThreshold);
   const detector = createDetector(threshold);
@@ -100,13 +107,37 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
   async function collect(market) {
     const data = await exchangeInfo(new URL(market.catalog), signal => get(market.catalog, signal),
       AbortSignal.timeout(8000), cache);
-    const symbols = new Set(data.symbols.filter(item => (item.status ?? item.contractStatus) === 'TRADING')
-      .map(item => item.symbol));
+    const symbols = new Map(data.symbols.filter(item => (item.status ?? item.contractStatus) === 'TRADING')
+      .map(({ symbol, pair, contractType }) => [symbol, { pair, contractType }]));
     if (!symbols.size) throw new Error('合约目录为空');
     const prices = await get(market.prices);
     if (!Array.isArray(prices)) throw new Error('合约行情格式异常');
     const time = now();
     return { symbols, prices, time };
+  }
+
+  async function deliver(alerts) {
+    for (let offset = 0; offset < alerts.length && !stopped; offset += 2) {
+      const batch = await Promise.all(alerts.slice(offset, offset + 2).map(async alert => {
+        let analysis;
+        if (now() - alert.time <= analysisMaxAge) {
+          try { analysis = await analyze(alert, { request, now }); }
+          catch { analysis = '方向 观望 · 补充行情请求失败'; }
+        } else {
+          analysis = '方向 观望 · 告警行情已过时';
+        }
+        if (now() - alert.time > analysisMaxAge) analysis = '方向 观望 · 告警行情已过时';
+        return { ...alert, analysis };
+      }));
+      if (stopped) return;
+      if (lastAlert === alerts[offset]) lastAlert = batch[0];
+      const message = formatAlerts(batch);
+      if (message.length <= maxMessageLength) await notify(message);
+      else for (const alert of batch) {
+        if (stopped) return;
+        await notify(formatAlerts([alert]));
+      }
+    }
   }
 
   async function tick() {
@@ -136,9 +167,7 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
         notification = notification.then(async () => {
           if (stopped) return;
           try {
-            for (let offset = 0; offset < alerts.length; offset += 10) {
-              await notify(formatAlerts(alerts.slice(offset, offset + 10)));
-            }
+            await deliver(alerts);
             delivery = '已发送到绑定群';
           } catch (error) {
             delivery = '告警发送失败' + (error.code ? '（' + error.code + '）' : '（QQ 群未连接或未绑定）');
