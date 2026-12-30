@@ -120,7 +120,12 @@ test('助手与 QQ 共用本机参考，模型不能覆盖方向或报价，关�
   let reply;
   await bot.receive('C2C_MESSAGE_CREATE', { author: { user_openid: 'owner' }, content: '分析 BTC',
     id: 'entry', timestamp: new Date().toISOString() }, (_, text) => { reply = text; });
-  assert.match(reply, /^BTCUSDT · 做多参考.*\n参考入场 148\.7–150\.3/);
+  assert.match(reply, /^🟢 BTCUSDT · 做多参考\n等待回踩/);
+  assert.match(reply, /🎯 关键价位 · USDT\n入场　148\.7–150\.3\n中心　149\.5\n失效　145\.5\n目标　159\.9/);
+  assert.match(reply, /○ 标记价进入区间\n✓ 5 分钟主动买入占比 > 50%/);
+  assert.match(reply, /14:26:00 到期/);
+  assert.match(reply, /提示 · 模型离线/);
+  assert.match(reply, /未下单/);
 });
 
 test('模型响应过晚时隐藏已过期的价位，固定指令不需要模型', async () => {
@@ -149,4 +154,48 @@ test('分析清算或巨鲸时保留钱包样本，并单独附上币安合约�
   assert.match(result.facts[0], /Hyperliquid 样本.*\n钱包查询失败.*\nETHUSDT · 币安永续/);
   assert.equal(result.setups[0].pair, 'ETHUSDT');
   assert.equal(result.analysis.summary, '行情说明');
+});
+
+test('QQ 固定分析与私聊助手使用同一排版，做空显示确认条件，观望不显示价位', async () => {
+  const query = createQuery({ binance: async pair => market(pair, 50.5, 60) }, () => now,
+    async pair => candles(pair === 'ETHUSDT' ? -1 : 0));
+  const { formatAssistant } = require('../bot/qq/format');
+  const bot = createCommands({ owner: 'owner' }, () => {}, { market: query });
+  const send = async content => {
+    let reply;
+    await bot.receive('C2C_MESSAGE_CREATE', { author: { user_openid: 'owner' }, content,
+      id: content, timestamp: new Date().toISOString() }, (_, text) => { reply = text; });
+    return reply;
+  };
+  const fixed = await send('ETH 市场分析');
+  const { facts, setup } = await query('ETH', '市场分析', { structured: true });
+  assert.equal(fixed, formatAssistant({ facts: [facts], setups: [setup] }));
+  assert.match(fixed, /^🔴 ETHUSDT · 做空参考\n等待主动成交确认/);
+  assert.match(fixed, /✓ 标记价进入区间\n○ 5 分钟主动卖出占比 > 50%/);
+  assert.match(fixed, /失效　54\.5\n目标　40\.1/);
+  assert.equal(fixed.match(/标记价 50\.5 USDT/g).length, 1);
+  const flat = await send('BTC 市场分析');
+  assert.match(flat, /^⏸️ BTCUSDT · 观望/);
+  assert.match(flat, /暂无有效入场区间/);
+  assert.doesNotMatch(flat, /关键价位|触发条件|undefined/);
+});
+
+test('QQ 长消息不拆价位和表情，双币参考、风险及到期信息优先保留', () => {
+  const { formatAssistant } = require('../bot/qq/format');
+  const setups = [calculateEntry(market(), candles(), now),
+    calculateEntry(market('ETHUSDT', 41, 40), candles(-1), now)];
+  const facts = setups.map(item => item.pair + ' · 币安永续\n各侧近 100 档最大挂单（价格 × 数量）\n' +
+    '买 12345.67 × 0.01、45678.01 × 9.9\n'.repeat(100));
+  const text = formatAssistant({ facts, setups, analysis: {
+    summary: '两种合约方向不同。', risk: '不要忽略滑点。', missing: '尚无额外数据。'
+  } });
+  assert.ok(text.length <= 1800 && text.isWellFormed());
+  assert.match(text, /^🟢 BTCUSDT/);
+  assert.match(text, /🔴 ETHUSDT/);
+  assert.equal(text.match(/到期/g).length, 2);
+  assert.equal(text.match(/触发条件/g).length, 2);
+  assert.match(text, /💡 AI 解读\n两种合约方向不同。\n\n⚠️ 风险提示\n不要忽略滑点。/);
+  assert.match(text, /仅供模拟研究.*未下单。/);
+  assert.match(text, /部分明细已省略/);
+  assert.doesNotMatch(text, /12345\.67|undefined|\uFFFD/);
 });

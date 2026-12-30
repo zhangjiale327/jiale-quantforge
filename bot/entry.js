@@ -102,17 +102,24 @@ function calculateEntry(data, inputs, now) {
   }
   const inZone = price.mark >= +level(lower) && price.mark <= +level(upper);
   const threshold = aligned ? 50 : 55;
+  const confirmed = share > threshold / 100;
   const state = !inZone ? (long ? '等待回踩' : '等待反弹') :
-    share > threshold / 100 ? '快照满足条件，需复核' : '等待主动成交确认';
+    confirmed ? '快照满足条件，需复核' : '等待主动成交确认';
   const expiresAt = Math.min(until + hour, price.time + 15 * minute, flow.at(-1).time + 15 * minute);
   if (expiresAt <= now) return wait(pair, '行情快照已过期。');
+  // Keep display precision and trigger flags identical across the web and QQ clients.
+  const levels = { low: level(lower), high: level(upper), center: level(center), stop: level(stop), target: level(target) };
   return {
+    reference: {
+      levels, state, aligned, inZone, confirmed, action, threshold, share: (share * 100).toFixed(1),
+      mark: price.mark, time: price.time, close: fmt(close), fast: fmt(fast), slow: fmt(slow), atr: fmt(atr)
+    },
     pair, side: long ? 'long' : 'short', expiresAt,
     title: pair + ' · ' + (long ? '做多' : '做空') + '参考 · ' + (aligned ? '' : '反转待确认 · ') + state,
     detail: [
-      '参考入场 ' + level(lower) + '–' + level(upper) + ' USDT · 中心价 ' + level(center),
+      '参考入场 ' + levels.low + '–' + levels.high + ' USDT · 中心价 ' + levels.center,
       '触发条件 · 标记价进入区间且 5 分钟' + action + '占比超过 ' + threshold + '%',
-      '失效价 ' + level(stop) + ' · 参考目标 ' + level(target) + ' USDT（毛盈亏比至少 2:1）',
+      '失效价 ' + levels.stop + ' · 参考目标 ' + levels.target + ' USDT（毛盈亏比至少 2:1）',
       evidence,
       '北京时间 ' + stamp(price.time) + ' 标记价 ' + price.mark + ' · ' + stamp(expiresAt) + ' 到期',
       '仅供模拟研究，未扣费用和滑点，未下单。'

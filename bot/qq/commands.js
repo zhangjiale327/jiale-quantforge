@@ -2,11 +2,10 @@
 
 const { randomInt, randomUUID } = require('node:crypto');
 const { createQuery } = require('./market');
-const { entryText } = require('../entry');
+const { formatAssistant, help } = require('./format');
 const local = 'http://127.0.0.1:8768';
 const pin = () => String(randomInt(10000000, 100000000));
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
-const help = '模拟盘指令\n状态、持仓、收益、行情、策略\n暂停模拟盘、恢复模拟盘（需确认）、取消\n市场指令示例：BTC 多空比、BTC 持仓分布、BTC 清算地图、ETH 巨鲸、SOL 挂单、BTC 市场分析\n私聊可问「我一共赚了多少」「分析 BTC 的方向和入场区间」「回测 ETH 最近三个月双均线」。发送「清空对话」重置上下文。\n私聊可用「绑定群」「解绑群」。';
 
 async function paper(action = '', settings) {
   const options = { signal: AbortSignal.timeout(5000), redirect: 'error' };
@@ -22,18 +21,19 @@ async function paper(action = '', settings) {
 function describe(command, state) {
   const { running, settings, positions, lastScan, errors } = state;
   const strategy = { ai_scalp: 'AI 短线（2U止盈）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: settings.definition?.name };
-  const title = 'QuantForge 模拟盘 · ' + (running ? '运行中' : '已暂停');
+  const title = (running ? '🟢' : '⏸️') + ' 模拟盘' + command + ' · ' + (running ? '运行中' : '已暂停');
   const stamp = lastScan ? '最近扫描 ' + new Date(lastScan).toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai', hour12: false
   }) + '（北京时间）' : '尚无扫描记录';
   const lines = [title, stamp];
-  if (Object.keys(errors).length) lines.push('扫描异常，以下可能包含旧快照。');
+  if (Object.keys(errors).length) lines.push('⚠️ 扫描异常，以下可能包含旧快照。');
+  lines.push('');
   if (command === '状态' || command === '策略') {
     lines.push(strategy[settings.strategy] + ' · ' + settings.leverage + ' 倍', settings.symbols.join('、'));
     if (command === '策略') {
       if (['sma', 'breakout'].includes(settings.strategy)) lines.push('周期 ' + settings.fast + ' / ' + settings.slow);
       lines.push(state.portfolio
-        ? '单笔上限 ' + settings.exposure + '% · 共享初始资金 ' + settings.capital + ' USDT · 净盈利 2U 止盈'
+        ? '单笔上限 ' + settings.exposure + '%\n共享初始资金 ' + settings.capital + ' USDT\n净盈利 2U 止盈'
         : '保证金预算 ' + settings.exposure + '% · 单币初始资金 ' + settings.capital + ' USDT');
     }
   } else {
@@ -51,11 +51,12 @@ function describe(command, state) {
         '行情': price + ' USDT · 24h ' + changePct.toFixed(2) + '%',
         '收益': profit.toFixed(2) + ' USDT（' + (profit / settings.capital * 100).toFixed(2) + '%）'
       };
-      lines.push(symbol + ' ' + info[command]);
+      lines.push(symbol + '　' + info[command]);
     }
   }
-  if (state.portfolio) lines.push('总权益 ' + state.portfolio.equity.toFixed(2) + ' USDT · 可用 ' +
-    state.portfolio.cash.toFixed(2) + ' USDT · 累计盈亏 ' + (state.portfolio.equity - settings.capital).toFixed(2) + ' USDT');
+  if (state.portfolio) lines.push('', '💰 共享账户 · USDT',
+    '总权益　' + state.portfolio.equity.toFixed(2), '可用　　' + state.portfolio.cash.toFixed(2),
+    '累计盈亏　' + (state.portfolio.equity - settings.capital).toFixed(2));
   return lines.join('\n');
 }
 
@@ -65,14 +66,7 @@ async function chat(session, question) {
     body: JSON.stringify({ session, question }), signal: AbortSignal.timeout(175000), redirect: 'error'
   });
   if (!response.ok) throw new Error('助手不可用');
-  const { facts, analysis, notice, routed, setups = [] } = await response.json();
-  const parts = [...setups.map(entryText), ...facts];
-  if (analysis) {
-    parts.push('AI 解读 · ' + analysis.summary, '风险 · ' + analysis.risk);
-    if (analysis.missing) parts.push('缺少信息 · ' + analysis.missing);
-  } else if (routed) parts.push('AI 识别问题，结果由本机查询。');
-  if (notice) parts.push(notice);
-  return parts.join('\n').slice(0, 1800);
+  return formatAssistant(await response.json());
 }
 
 function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createQuery(), ask = chat } = {}) {
@@ -107,8 +101,11 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     }
     const lookup = /^([\p{L}\p{N}]{1,32})\s*(多空比|持仓分布|清算地图|清算热力图|巨鲸|挂单|市场分析)$/u.exec(command);
     if (lookup && !/分析|查看|帮我|查询|解释|比较|回测|一下|看看|的$/.test(lookup[1])) {
-      try { return await market(lookup[1], lookup[2]); }
-      catch { return '市场数据查询失败，请检查币种或稍后重试。'; }
+      try {
+        const report = await market(lookup[1], lookup[2], { structured: true });
+        return formatAssistant(typeof report === 'string' ? { facts: [report] } :
+          { facts: [report.facts], setups: [report.setup] });
+      } catch { return '市场数据查询失败，请检查币种或稍后重试。'; }
     }
     const action = /^(暂停|恢复)(交易|模拟盘|机器人)?$/.exec(command)?.[1];
     const confirm = /^确认\s*(\d{8})$/.exec(command);
@@ -129,7 +126,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
       if (action === '恢复' && !state.lastScan) return '请先在本机控制台启动模拟盘并完成首次扫描。';
       pending = { ...challenge(), action, group, settings: JSON.stringify(state.settings) };
       const impact = action === '暂停' ? '将停止扫描并保留模拟仓位。' : '将沿用当前账本和策略恢复扫描。';
-      return impact + '2 分钟内在本会话发送「确认 ' + pending.code + '」，或发送「取消」。';
+      return ['🔐 确认' + action + '模拟盘', impact, '', '请在 2 分钟内原会话回复', '确认 ' + pending.code, '或发送「取消」'].join('\n');
     }
     if (!confirm) return describe(command, state);
     const item = pending;
