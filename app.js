@@ -23,6 +23,7 @@ let plot;
 let uploadRequest = 0;
 let binanceRequest;
 let localMarketSettings;
+const selectedSymbols = { perpetual: 'BTCUSDT', spot: 'BTCUSDT' };
 const directionLabels = { long: '只做多', short: '只做空', both: '多空切换' };
 const actionLabels = {
   open_long: '开多', close_long: '平多', open_short: '开空', close_short: '平空',
@@ -32,6 +33,11 @@ const actionLabels = {
 function status(message, error = false) {
   byId('status').textContent = message;
   byId('status').classList.toggle('error', error);
+}
+
+function updateMarketPicker() {
+  const symbol = selectedSymbols[byId('binance-market').value];
+  byId('search-market').textContent = `搜索币种 · ${symbol}`;
 }
 
 function showDemo() {
@@ -45,6 +51,7 @@ function setDataset(data, name, synthetic, market) {
   const start = market?.start ?? bars[0].date;
   const end = bars[bars.length - 1].date;
   const marketType = byId('binance-market').value;
+  updateMarketPicker();
   const perpetual = marketType === 'perpetual';
   dataset = { name, synthetic, market: marketType, rows: bars.length - (market?.warmup ?? 0), start, end };
   let source = synthetic ? '可复现的合成数据' : '本地文件';
@@ -115,7 +122,7 @@ async function loadBinance() {
     const start = byId('binance-start').value;
     const market = await BinanceMarket.load({
       market: byId('binance-market').value,
-      start, end: byId('binance-end').value, symbol: byId('binance-symbol').value, signal: request.signal
+      start, end: byId('binance-end').value, symbol: selectedSymbols[byId('binance-market').value], signal: request.signal
     });
     if (binanceRequest !== request) return;
     const label = market.market === 'perpetual' ? '永续' : '现货';
@@ -467,19 +474,14 @@ byId('binance-market').addEventListener('change', () => {
 });
 MarketPicker.bind(byId('search-market'), {
   market: () => byId('binance-market').value,
-  selected: () => [byId('binance-symbol').value.trim().toUpperCase()],
+  selected: () => [selectedSymbols[byId('binance-market').value]],
   select(symbol) {
-    const field = byId('binance-symbol');
-    field.value = symbol;
-    field.dispatchEvent(new Event('input', { bubbles: true }));
+    selectedSymbols[byId('binance-market').value] = symbol;
+    cancelBinanceRequest();
+    updateMarketPicker();
   }
 });
 byId('load-binance').addEventListener('click', loadBinance);
-byId('binance-symbol').addEventListener('keydown', event => {
-  if (event.key !== 'Enter') return;
-  event.preventDefault();
-  if (!binanceRequest) loadBinance();
-});
 byId('csv-file').addEventListener('change', async event => {
   const file = event.target.files[0];
   if (!file) return;
