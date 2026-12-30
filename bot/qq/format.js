@@ -11,7 +11,7 @@ const icons = { long: '🟢', short: '🔴', wait: '⏸️' };
 const check = value => value ? '✓' : '○';
 
 const help = join([
-  '📋 QuantForge · 模拟盘指令\n状态　持仓　收益　行情　策略',
+  '📋 QuantForge · 模拟盘指令\n状态　持仓　收益　行情　策略　风控',
   '📊 市场查询\nBTC 市场分析　BTC 多空比\nBTC 持仓分布　BTC 清算地图\nETH 巨鲸　SOL 挂单',
   '💬 私聊助手\n分析 BTC 的方向和入场区间\n回测 ETH 最近三个月双均线\n我一共赚了多少？\n发送「清空对话」重置上下文',
   '模拟盘控制 · 需二次确认\n暂停模拟盘　恢复模拟盘　取消\n私聊管理群聊 · 绑定群　解绑群'

@@ -3,6 +3,7 @@
 const { randomInt, randomUUID } = require('node:crypto');
 const { createQuery } = require('./market');
 const { formatAssistant, help } = require('./format');
+const { riskSummary, resumeBlock } = require('../risk');
 const local = 'http://127.0.0.1:8768';
 const pin = () => String(randomInt(10000000, 100000000));
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -20,7 +21,7 @@ async function paper(action = '', settings) {
 
 function describe(command, state) {
   const { running, settings, positions, lastScan, errors } = state;
-  const strategy = { ai_scalp: 'AI 短线（2U止盈）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: settings.definition?.name };
+  const strategy = { ai_scalp: 'AI 短线（2U止盈与风控）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: settings.definition?.name };
   const title = (running ? '🟢' : '⏸️') + ' 模拟盘' + command + ' · ' + (running ? '运行中' : '已暂停');
   const stamp = lastScan ? '最近扫描 ' + new Date(lastScan).toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai', hour12: false
@@ -28,6 +29,7 @@ function describe(command, state) {
   const lines = [title, stamp];
   if (Object.keys(errors).length) lines.push('⚠️ 扫描异常，以下可能包含旧快照。');
   lines.push('');
+  if (command === '风控') return [...lines, ...riskSummary(state)].join('\n');
   if (command === '状态' || command === '策略') {
     lines.push(strategy[settings.strategy] + ' · ' + settings.leverage + ' 倍', settings.symbols.join('、'));
     if (command === '策略') {
@@ -36,6 +38,7 @@ function describe(command, state) {
         ? '单笔上限 ' + settings.exposure + '%\n共享初始资金 ' + settings.capital + ' USDT\n净盈利 2U 止盈'
         : '保证金预算 ' + settings.exposure + '% · 单币初始资金 ' + settings.capital + ' USDT');
     }
+    if (command === '策略' || state.risk?.halted) lines.push('', '🛡️ 风控', ...riskSummary(state));
   } else {
     for (const symbol of settings.symbols) {
       const position = positions[symbol];
@@ -109,7 +112,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     }
     const action = /^(暂停|恢复)(交易|模拟盘|机器人)?$/.exec(command)?.[1];
     const confirm = /^确认\s*(\d{8})$/.exec(command);
-    if (!action && !confirm && !['状态', '持仓', '收益', '策略', '行情'].includes(command)) {
+    if (!action && !confirm && !['状态', '持仓', '收益', '策略', '行情', '风控'].includes(command)) {
       if (group || !command || /^(帮助|菜单|help|实盘|确认|绑定|解绑|取消)/i.test(command)) return help;
       if (command.length > 300) return '请将问题控制在 300 字以内。';
       try { return await ask(session, command); }
@@ -123,9 +126,12 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     if (action) {
       pending = null;
       if ((action === '恢复') === state.running) return state.running ? '模拟盘已运行。' : '模拟盘已暂停。';
+      if (action === '恢复' && resumeBlock(state, now())) return resumeBlock(state, now());
       if (action === '恢复' && !state.lastScan) return '请先在本机控制台启动模拟盘并完成首次扫描。';
       pending = { ...challenge(), action, group, settings: JSON.stringify(state.settings) };
-      const impact = action === '暂停' ? '将停止扫描并保留模拟仓位。' : '将沿用当前账本和策略恢复扫描。';
+      const impact = action === '暂停' ? '将停止扫描并保留模拟仓位。' :
+        state.risk?.halted ? '将解除熔断并恢复扫描。触及回撤上限时会以当前权益重新计算回撤。' :
+          '将沿用当前账本和策略恢复扫描。';
       return ['🔐 确认' + action + '模拟盘', impact, '', '请在 2 分钟内原会话回复', '确认 ' + pending.code, '或发送「取消」'].join('\n');
     }
     if (!confirm) return describe(command, state);

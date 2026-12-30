@@ -5,7 +5,10 @@ const assert = require('node:assert/strict');
 const { initialState, advance, scan, validate } = require('../bot/robot.js');
 const { makeChannels, notificationText } = require('../bot/notify.js');
 
-const settings = { ...initialState().settings, fast: 1, slow: 2, lot: 1, slippage: 0, fee: 0 };
+const settings = {
+  ...initialState().settings, fast: 1, slow: 2, lot: 1, slippage: 0, fee: 0,
+  maxLossUsdt: 0, maxHoldMinutes: 0, dailyLossLimitUsdt: 0, maxDrawdownPct: 0
+};
 const sample = {
   symbol: 'BTCUSDT', time: Date.UTC(2026, 1, 3, 12), price: 100, mark: 100, changePct: 6,
   nextFundingTime: Date.UTC(2026, 1, 3, 16), rules: { lot: 1, minQty: 1, minNotional: 50 },
@@ -86,4 +89,139 @@ test('策略工厂规则跟随快照运行，达到止损阈值时平仓', () =>
   assert.equal(next.position.account.units, 0);
   assert.ok(next.events.some(event => event.message.includes('止损')));
   assert.equal(next.position.account.equity, 9700);
+});
+
+test('日线模拟同样执行单笔亏损限制', () => {
+  const config = { ...settings, maxLossUsdt: 100, maxHoldMinutes: 0, dailyLossLimitUsdt: 0, maxDrawdownPct: 0 };
+  const first = advance(config, undefined, sample);
+  const next = advance(config, first.position, {
+    ...sample, time: sample.time + 60000, price: 95, mark: 95, bars: null
+  });
+  assert.equal(next.position.account.units, 0);
+  assert.equal(next.position.signal.target, 0);
+  assert.match(next.position.reason, /单笔预计亏损/);
+  assert.ok(next.events.some(event => event.type === 'risk' && /单笔预计亏损/.test(event.message)));
+});
+
+test('旧账本缺少风控字段时按策略补齐默认值', () => {
+  const legacy = validate({
+    symbols: ['BTCUSDT'], threshold: 5, strategy: 'ai_scalp', fast: 20, slow: 60,
+    direction: 'both', leverage: 1, capital: 100, exposure: 10,
+    maintenanceRate: 0.5, fee: 5, slippage: 3
+  });
+  assert.deepEqual(
+    [legacy.maxLossUsdt, legacy.maxHoldMinutes, legacy.dailyLossLimitUsdt, legacy.maxDrawdownPct],
+    [1, 240, 5, 10]
+  );
+  assert.throws(() => validate({ ...legacy, maxHoldMinutes: 1.5 }), /最长持仓时间/);
+  assert.throws(() => validate({ ...legacy, maxDrawdownPct: 101 }), /总权益回撤上限/);
+});
+
+test('风控字段拒绝空值、负数和非有限值，旧配置仍需有效的交易参数', () => {
+  assert.throws(() => validate({ ...settings, maxLossUsdt: -1 }), /单笔最大亏损/);
+  assert.throws(() => validate({ ...settings, maxLossUsdt: null }), /单笔最大亏损/);
+  assert.throws(() => validate({ ...settings, dailyLossLimitUsdt: Infinity }), /单日亏损/);
+  assert.throws(() => validate({ ...settings, capital: null }));
+  assert.throws(() => validate({}));
+});
+
+test('日线最长持仓从首次成交计时，触线不反手，下一轮不会重复记录', () => {
+  const config = { ...settings, maxHoldMinutes: 2 };
+  const first = advance(config, undefined, sample);
+  const next = advance(config, first.position, { ...sample, bars: null, time: sample.time + 119999 });
+  assert.equal(next.position.account.units, 100);
+  const close = advance(config, next.position, { ...sample, time: sample.time + 120000,
+    bars: [...sample.bars, { date: '2026-02-03', close: 95 }] });
+  assert.deepEqual(close.events.filter(e => e.trade).map(e => e.trade.action), ['close_long']);
+  assert.equal(close.position.signal.target, 0);
+  assert.equal(close.events.filter(e => e.risk === 'max_hold').length, 1);
+  const after = advance(config, close.position, { ...sample, time: sample.time + 180000, bars: null });
+  assert.deepEqual(after.events, []);
+});
+
+test('收取资金费后恰好触及单笔限制，当轮只扣一次', () => {
+  const config = { ...settings, maxLossUsdt: 10 };
+  const first = advance(config, undefined, sample);
+  const next = advance(config, first.position, { ...sample, time: sample.nextFundingTime, bars: null,
+    funding: [{ time: sample.nextFundingTime, price: 100, rate: 0.001 }] });
+  assert.equal(next.position.account.units, 0);
+  assert.equal(next.position.account.equity, 9990);
+  assert.equal(next.position.funding, -10);
+  assert.ok(next.events.some(e => e.risk === 'max_loss'));
+});
+
+test('日线组合熔断只记一次，阻止反手，缺行情只重试平仓，换日后可手动恢复', async () => {
+  const { startState, restoreState } = require('../bot/robot');
+  const config = validate({ ...settings, symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], dailyLossLimitUsdt: 100 });
+  const first = await scan({ ...initialState(config), running: true },
+    async () => async symbol => ({ ...sample, symbol }), undefined, () => sample.time);
+  const halt = await scan(first, async () => async symbol => {
+    if (symbol === 'SOLUSDT') throw Error('行情中断');
+    const price = symbol === 'BTCUSDT' ? 99 : 100;
+    return { ...sample, symbol, price, mark: price, time: sample.time + 60000,
+      bars: [...sample.bars, { date: '2026-02-03', close: 90 }] };
+  }, undefined, () => sample.time + 60000);
+  assert.equal(halt.running, false);
+  assert.equal(halt.risk.dailyLoss, 100);
+  assert.deepEqual(halt.risk.pending, ['SOLUSDT']);
+  assert.equal(halt.positions.BTCUSDT.account.units, 0);
+  assert.equal(halt.positions.ETHUSDT.account.units, 0);
+  assert.equal(halt.events.filter(e => e.trade?.action === 'open_short').length, 0);
+  assert.equal(halt.events.filter(e => e.risk === 'daily_loss').length, 1);
+  assert.match(notificationText(halt.events), /组合权益 29900.00/);
+  assert.throws(() => startState(halt, config, sample.time + 60001), /平仓尚未完成/);
+  const tried = [];
+  const flat = await scan(restoreState(structuredClone(halt)), async () => async symbol => {
+    tried.push(symbol);
+    return { ...sample, symbol, time: sample.time + 120000, bars: null };
+  }, undefined, () => sample.time + 120000);
+  assert.deepEqual(tried, ['SOLUSDT']);
+  assert.equal(flat.positions.SOLUSDT.account.units, 0);
+  assert.equal(flat.risk.halted, true);
+  assert.equal(flat.events.filter(e => e.risk === 'daily_loss').length, 1);
+  assert.throws(() => startState(flat, config, sample.time + 180000), /08:00/);
+  const { next } = startState(flat, config, sample.time + 86400000);
+  assert.equal(next.risk.dailyLoss, 0);
+  assert.equal(next.risk.peakEquity, 30000);
+  assert.equal(next.risk.dayStartEquity, 29900);
+  assert.equal(next.risk.halted, false);
+  assert.equal(next.running, true);
+});
+
+test('换日保留权益峰值和首轮浮亏，回撤按峰值计算，手动恢复不清除当日亏损', async () => {
+  const { startState } = require('../bot/robot');
+  const config = validate({ ...settings, symbols: ['BTCUSDT'], maxDrawdownPct: 10 });
+  const midnight = Date.UTC(2026, 1, 4);
+  const tick = (state, price, time) => scan(state, async () => async () =>
+    ({ ...sample, price, mark: price, time, bars: state.lastScan ? null : sample.bars }), undefined, () => time);
+  const first = await tick({ ...initialState(config), running: true }, 100, sample.time);
+  const peak = await tick(first, 120, midnight - 60000);
+  const { next: resumed, changed } = startState({ ...peak, running: false }, { ...config, maxHoldMinutes: 1440 }, midnight - 1);
+  assert.equal(changed, false);
+  assert.equal(resumed.positions.BTCUSDT.openedAt, sample.time);
+  const halt = await tick(resumed, 108, midnight);
+  assert.equal(halt.risk.code, 'drawdown');
+  assert.equal(halt.risk.drawdownPct, 10);
+  assert.equal(halt.risk.dailyLoss, 1200);
+  assert.equal(halt.positions.BTCUSDT.account.units, 0);
+  const { next } = startState(halt, config, midnight + 60000);
+  assert.equal(next.risk.peakEquity, 10800);
+  assert.equal(next.risk.dailyLoss, 1200);
+  assert.equal(next.risk.drawdownPct, 0);
+});
+
+test('迁移旧账本时从开仓成交恢复开始时间和单笔本金，组合从当前权益开始', () => {
+  const { restoreState } = require('../bot/robot');
+  const first = advance(settings, undefined, sample);
+  const saved = initialState({ ...settings, symbols: [sample.symbol] });
+  const { position } = advance(settings, first.position, { ...sample, time: sample.time + 60000, mark: 99, bars: null });
+  saved.positions[sample.symbol] = position;
+  saved.events = first.events;
+  delete saved.risk;
+  delete position.openedAt;
+  delete position.tradeStartEquity;
+  const restored = restoreState(saved);
+  assert.equal(restored.positions.BTCUSDT.openedAt, sample.time);
+  assert.equal(restored.positions.BTCUSDT.tradeStartEquity, 10000);
+  assert.equal(restored.risk.peakEquity, 9900);
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 const { makePerpetualAccount } = require('../engine.js');
+const { estimatedNet, positionRisk, portfolioGuard } = require('./risk.js');
 
 const strategy = 'ai_scalp';
 const profitTarget = 2;
@@ -23,13 +24,6 @@ function totals(cash, positions, capital) {
 
 function accountConfig(settings, quote, capital) {
   return { ...settings, ...quote.rules, capital, exposure: 100, leverage: 1 };
-}
-
-function estimatedNet(position, quote, settings) {
-  const { units, entryPrice, walletBalance } = position.account;
-  const exit = quote.price * (1 - Math.sign(units) * settings.slippage / 10000);
-  const fee = Math.abs(units) * exit * settings.fee / 10000;
-  return walletBalance + units * (exit - entryPrice) - fee - position.allocation;
 }
 
 function event(quote, type, message, extras = {}) {
@@ -78,15 +72,42 @@ async function askEntries(ask, candidates, settings, portfolio) {
 
 async function scanScalp(state, quoteFor, ask, now = Date.now) {
   const settings = state.settings;
+  const scanTime = now();
+  if (state.risk?.halted && !state.risk.pending?.length) return { ...state, running: false };
+  const guard = portfolioGuard(state, scanTime);
+  const symbols = state.risk?.halted ? state.risk.pending : settings.symbols;
   const positions = { ...state.positions };
   let cash = state.portfolio.cash;
   const errors = {};
   const events = [];
   const candidates = [];
-  const quotes = await Promise.allSettled(settings.symbols.map(symbol => quoteFor(symbol, positions[symbol], { intraday: true })));
+  const quotes = await Promise.allSettled(symbols.map(symbol => quoteFor(symbol, positions[symbol], { intraday: true })));
+  const quoteMap = new Map();
+
+  function settle(position, quote, account, forced, halt = false) {
+    if (position.account.units && (forced || estimatedNet(position, quote, settings) >= profitTarget)) {
+      position.account = account.observe({ ...quote, funding: [] }, 0);
+    }
+    position.funding += account.stats().funding;
+    position.fees += account.trades.reduce((sum, trade) => sum + trade.commission, 0);
+    events.push(...tradeEvents(quote, account));
+    if (position.account.units) return;
+    const gain = position.account.walletBalance - position.allocation;
+    cash += position.account.walletBalance;
+    position.realized += gain;
+    position.signal.target = 0;
+    position.reason = position.account.liquidated ? '模拟强平' : forced?.message ||
+      `止盈完成，净盈利 ${gain.toFixed(2)} USDT`;
+    position.account = emptyAccount();
+    position.allocation = 0;
+    position.openedAt = null;
+    position.tradeStartEquity = null;
+    if (!halt) events.push(forced ? event(quote, 'risk', '风控平仓 · ' + forced.message, { risk: forced.code })
+      : event(quote, 'decision', position.reason));
+  }
 
   // 更新所有当前仓位、资金费和止盈后，再计算共享账户可用于新仓的资金。
-  for (const [index, symbol] of settings.symbols.entries()) {
+  for (const [index, symbol] of symbols.entries()) {
     const fetched = quotes[index];
     if (fetched.status === 'rejected') {
       errors[symbol] = fetched.reason.message;
@@ -94,42 +115,29 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
     }
     const quote = fetched.value;
     const previous = positions[symbol];
-    if (previous && quote.time <= previous.time) continue;
+    if ((previous && quote.time <= previous.time) || Math.abs(now() - quote.time) > maxQuoteAge) {
+      errors[symbol] = '行情尚未更新或已过期';
+      continue;
+    }
+    quoteMap.set(symbol, quote);
     const signal = { date: new Date(quote.time).toISOString().slice(0, 10), target: Math.sign(previous?.account.units || 0) };
     const position = {
       ...previous, symbol, time: quote.time, price: quote.price, mark: quote.mark, changePct: quote.changePct,
       nextFundingTime: quote.nextFundingTime, signal, reason: previous?.reason || '等待模型判断',
       account: previous?.account || emptyAccount(), allocation: previous?.allocation || 0,
-      realized: previous?.realized || 0, funding: previous?.funding || 0, fees: previous?.fees || 0
+      realized: previous?.realized || 0, funding: previous?.funding || 0, fees: previous?.fees || 0,
+      openedAt: previous?.openedAt ?? (previous?.account?.units ? previous.time : null)
     };
     const zone = Math.abs(quote.changePct) >= settings.threshold ? Math.sign(quote.changePct) : 0;
     if (zone && zone !== previous?.zone) events.push(event(quote, 'move', `24小时涨跌 ${quote.changePct.toFixed(2)}%`));
     position.zone = zone;
-    let closed = false;
     if (position.account.units) {
       const account = makePerpetualAccount(accountConfig(settings, quote, position.allocation), position.account);
       position.account = account.observe(quote, null);
-      if (position.account.units && estimatedNet(position, quote, settings) >= profitTarget) {
-        position.account = account.observe({ ...quote, funding: [] }, 0);
-        position.reason = '预计扣除费用后达到 2 USDT，执行模拟止盈';
-      }
-      position.funding += account.stats().funding;
-      position.fees += account.trades.reduce((sum, trade) => sum + trade.commission, 0);
-      events.push(...tradeEvents(quote, account));
-      if (!position.account.units) {
-        const gain = position.account.walletBalance - position.allocation;
-        cash += position.account.walletBalance;
-        position.realized += gain;
-        position.signal.target = 0;
-        position.reason = position.account.liquidated ? '模拟强平' : `止盈完成，净盈利 ${gain.toFixed(2)} USDT`;
-        position.account = emptyAccount();
-        position.allocation = 0;
-        closed = true;
-        events.push(event(quote, 'decision', position.reason));
-      }
+      settle(position, quote, account, positionRisk(position, quote, settings));
     }
     positions[symbol] = position;
-    if (closed || position.account.units || !quote.recent?.length) continue;
+    if (previous?.account.units || !quote.recent?.length) continue;
     const candle = quote.recent.at(-1).time;
     if (position.lastDecisionCandle === candle) continue;
     const equity = totals(cash, positions, settings.capital).equity;
@@ -143,7 +151,9 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
       change24hPct: quote.changePct, minNotional: quote.rules.minNotional, candles: quote.recent } });
   }
 
-  if (candidates.length && !settings.symbols.some(symbol => positions[symbol]?.account.units &&
+  const portfolio = () => totals(cash, positions, settings.capital);
+  let halt = guard.check(portfolio().equity);
+  if (!halt && candidates.length && !settings.symbols.some(symbol => positions[symbol]?.account.units &&
       (errors[symbol] || Math.abs(now() - positions[symbol].time) > maxQuoteAge))) {
     let decisions;
     let decisionError;
@@ -175,18 +185,22 @@ async function scanScalp(state, quoteFor, ask, now = Date.now) {
       position.account = snapshot;
       position.allocation = budget;
       position.signal.target = Math.sign(snapshot.units);
-      position.fees += account.trades.reduce((sum, trade) => sum + trade.commission, 0);
-      events.push(...tradeEvents(quote, account));
-      if (!snapshot.units) {
-        cash += snapshot.walletBalance;
-        position.realized += snapshot.walletBalance - budget;
-        position.account = emptyAccount();
-        position.allocation = 0;
-      }
+      position.openedAt = quote.time;
+      position.tradeStartEquity = budget;
+      settle(position, quote, account, positionRisk(position, quote, settings));
+      halt = guard.check(portfolio().equity);
+      if (halt) break;
     }
   }
-  return { ...state, portfolio: totals(cash, positions, settings.capital), positions, errors,
-    lastScan: now(), events: [...events.reverse(), ...state.events].slice(0, 500) };
+  if (halt) {
+    for (const [symbol, quote] of quoteMap) {
+      const position = positions[symbol];
+      if (!position.account.units) continue;
+      const account = makePerpetualAccount(accountConfig(settings, quote, position.allocation), position.account);
+      settle(position, quote, account, halt, true);
+    }
+  }
+  return guard.finish({ ...state, portfolio: portfolio(), positions, errors }, events);
 }
 
 module.exports = { strategy, profitTarget, maxExposure, initialPortfolio, estimatedNet, scanScalp, parseDecisions };

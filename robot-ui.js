@@ -9,6 +9,7 @@ const targetLabels = { '1': '做多', '0': '空仓', '-1': '做空' };
 const dateTime = time => new Date(time).toLocaleString('zh-CN', { hour12: false });
 const signed = value => (value > 0 ? '+' : '') + value.toFixed(2) + '%';
 let state;
+let riskMode;
 let visibleCount = 20;
 let changing = false;
 let requestId = 0;
@@ -70,7 +71,7 @@ function updateFields() {
   const values = settings();
   get('selected-symbols').textContent = values.symbols.length
     ? values.symbols.join('、') : '尚未选择合约';
-  const changed = Object.keys(values).some(key => key !== 'threshold' &&
+  const changed = Object.keys(values).some(key => key !== 'threshold' && !Object.hasOwn(state.riskDefaults?.daily || {}, key) &&
     JSON.stringify(values[key]) !== JSON.stringify(state.settings[key]));
   get('account-change').hidden = !state.lastScan || !changed;
 }
@@ -125,7 +126,7 @@ function renderEvents() {
   const list = get('events');
   list.replaceChildren();
   const events = state.events.filter(event => filter === 'all' || filter === event.type ||
-    (filter === 'paper' && ['liquidation', 'fill', 'skip'].includes(event.type)));
+    (filter === 'paper' && ['liquidation', 'fill', 'skip', 'risk'].includes(event.type)));
   get('more').hidden = events.length <= visibleCount;
   if (!events.length) {
     const item = document.createElement('li');
@@ -141,14 +142,33 @@ function renderEvents() {
     symbol.textContent = event.symbol;
     const detail = document.createElement('div');
     detail.textContent = event.message;
-    if (event.type === 'liquidation') detail.className = 'negative';
+    if (event.type === 'liquidation' || event.type === 'risk') detail.className = 'negative';
     const meta = document.createElement('small');
     const delivery = event.delivery?.map(channel => channel.name + (channel.sent ? '已发送' : '推送失败')) || [];
-    meta.textContent = [`现价 ${qty.format(event.price)} USDT`, '24h ' + signed(event.changePct), ...delivery].join(' · ');
+    const metrics = Number.isFinite(event.equity) ? ['组合权益 ' + money.format(event.equity) + ' USDT'] :
+      [`现价 ${qty.format(event.price)} USDT`, '24h ' + signed(event.changePct)];
+    meta.textContent = [...metrics, ...delivery].join(' · ');
     detail.append(meta);
     item.append(stamp, symbol, detail);
     list.append(item);
   }
+}
+
+function renderRisk() {
+  const risk = state.risk;
+  const node = get('risk-status');
+  if (!risk || !node) return;
+  const { dailyLossLimitUsdt, maxDrawdownPct } = state.settings;
+  const daily = money.format(risk.dailyLoss) + (dailyLossLimitUsdt ? ' / ' + dailyLossLimitUsdt + ' USDT' : ' USDT（限制关闭）');
+  const drawdown = risk.drawdownPct.toFixed(2) + '%' + (maxDrawdownPct ? ' / ' + maxDrawdownPct + '%' : '（限制关闭）');
+  node.classList.toggle('negative', risk.halted);
+  const status = [risk.day + ' UTC 亏损 ' + daily, '权益回撤 ' + drawdown];
+  if (risk.halted) {
+    status.unshift('⚠️ 风控已熔断 · ' + risk.reason);
+    if (risk.pending?.length) status.push('等待行情平仓 ' + risk.pending.join('、'));
+    else status.push(state.resumeBlock || '可手动恢复。若触及回撤上限，将从当前权益重新计算回撤。');
+  }
+  node.textContent = status.join(' · ');
 }
 
 function expireSetups() {
@@ -212,10 +232,10 @@ function render(data) {
   state = data;
   get('offline').hidden = true;
   get('dashboard').hidden = false;
-  get('state').textContent = !data.running ? '已暂停' : data.busy ? '正在扫描' : '运行中';
+  get('state').textContent = data.risk?.halted ? '风控已熔断' : !data.running ? '已暂停' : data.busy ? '正在扫描' : '运行中';
   get('state').dataset.running = String(data.running);
-  get('toggle').textContent = data.running ? '暂停机器人' : '启动模拟盘';
-  get('toggle').disabled = !data.running && data.busy;
+  get('toggle').textContent = data.running ? '暂停机器人' : data.risk?.halted ? '手动恢复模拟盘' : '启动模拟盘';
+  get('toggle').disabled = !data.running && (data.busy || data.risk?.pending?.length > 0);
   get('inputs').disabled = data.running;
   get('channels').textContent = ['站内告警', ...data.channels].join(' · ');
   const shared = data.portfolio;
@@ -232,6 +252,7 @@ function render(data) {
   get('feed-error').hidden = !errors.length;
   get('feed-error').textContent = errors.join(' · ') + ' 有错误的币种保留上次成功快照。';
   if (reset) {
+    riskMode = data.settings.strategy === 'ai_scalp' ? 'scalp' : 'daily';
     loadStrategies(data.settings.definition);
     for (const [key, value] of Object.entries(data.settings)) {
       if (key === 'definition') continue;
@@ -240,6 +261,7 @@ function render(data) {
     updateFields();
   }
   renderPositions();
+  renderRisk();
   renderAi();
   renderEvents();
 }
@@ -282,6 +304,13 @@ form.addEventListener('invalid', event => {
   if (details) details.open = true;
 }, true);
 fields.strategy.addEventListener('change', () => {
+  const mode = fields.strategy.value === 'ai_scalp' ? 'scalp' : 'daily';
+  if (state?.riskDefaults && mode !== riskMode) {
+    for (const [key, value] of Object.entries(state.riskDefaults[mode])) {
+      if (fields[key].valueAsNumber === state.riskDefaults[riskMode][key]) fields[key].value = value;
+    }
+    riskMode = mode;
+  }
   if (fields.strategy.value === 'ai_scalp' && state?.settings.strategy !== 'ai_scalp') {
     fields.capital.value = 100;
     fields.exposure.value = 10;
@@ -299,7 +328,7 @@ form.addEventListener('submit', async event => {
     await refresh(state.running ? '/pause' : '/start');
   } finally {
     changing = false;
-    get('toggle').disabled = !state.running && state.busy;
+    get('toggle').disabled = !state.running && (state.busy || state.risk?.pending?.length > 0);
   }
 });
 get('filter').addEventListener('change', () => {

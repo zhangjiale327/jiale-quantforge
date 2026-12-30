@@ -41,7 +41,7 @@
             <label class="source-field">24 小时涨跌提醒（±%）<input name="threshold" type="number" min="0.01" max="1000" step="any" required></label>
             <label class="source-field">交易策略
               <select name="strategy">
-                <option value="ai_scalp">AI 短线 · 2U 止盈</option>
+                <option value="ai_scalp">AI 短线 · 2U 止盈与风控</option>
                 <option value="sma">双均线趋势</option>
                 <option value="breakout">通道突破</option>
                 <option value="hold">开仓持有</option>
@@ -49,7 +49,7 @@
             </label>
             <p class="source-hint"><a href="index.html#factory">新建策略</a></p>
             <p class="source-hint" id="custom-summary" hidden></p>
-            <p class="source-hint" id="scalp-summary" hidden>5 分钟行情询问模型，净盈利达 2 USDT 平仓。</p>
+            <p class="source-hint" id="scalp-summary" hidden>5 分钟行情询问模型，净盈利达 2 USDT 或触发风控限制时平仓。</p>
             <div id="periods" class="grid settings-row">
               <label><span id="short-period">快线周期</span><input name="fast" type="number" min="1" max="499" required></label>
               <label><span id="long-period">慢线周期</span><input name="slow" type="number" min="2" max="500" required></label>
@@ -70,8 +70,19 @@
               </div>
               <label class="source-field">维持保证金率（%）<input name="maintenanceRate" type="number" min="0.0001" max="99.99" step="any" required></label>
             </details>
+            <details class="method">
+              <summary>风控限制</summary>
+              <div class="grid settings-row">
+                <label>单笔最大亏损（USDT）<input name="maxLossUsdt" type="number" min="0" max="1000000000000" step="any" required></label>
+                <label>最长持仓时间（分钟）<input name="maxHoldMinutes" type="number" min="0" max="525600" step="1" required></label>
+                <label>单日亏损上限（USDT）<input name="dailyLossLimitUsdt" type="number" min="0" max="1000000000000" step="any" required></label>
+                <label>总权益回撤上限（%）<input name="maxDrawdownPct" type="number" min="0" max="100" step="any" required></label>
+              </div>
+              <p class="source-hint">单笔亏损或持仓超时只平该仓。单日亏损或总权益回撤达限会平仓并暂停开仓。单日按北京时间 08:00 换日。填 0 关闭该项。</p>
+            </details>
           </fieldset>
           <p id="account-change" class="hint" hidden>币种或模拟参数已改变。启动时会归档原账本并创建新账本。</p>
+          <p id="risk-status" class="hint" role="status"></p>
           <button id="toggle" type="submit" class="button primary">启动模拟盘</button>
           <p role="alert" class="status error" id="problem"></p>
         </form>
@@ -137,6 +148,7 @@
               <option value="all">全部事件</option>
               <option value="move">涨跌提醒</option>
               <option value="signal">策略信号</option>
+              <option value="risk">风控事件</option>
               <option value="paper">模拟成交与风控</option>
             </select>
           </div>
@@ -145,7 +157,8 @@
         </section>
         <details class="panel assumptions">
           <summary>信号与模拟规则</summary>
-          <p>AI 短线模式共用一个模拟账户，每笔最多 10% 总权益，1 倍杠杆，独立仓位预算。每分钟检查止盈，净盈利含开平仓手续费、滑点和资金费。空仓时根据新收盘 5 分钟行情向模型请求方向，模型不可用时跳过开仓。</p>
+          <p>AI 短线模式共用一个模拟账户，每笔最多 10% 总权益，1 倍杠杆，独立仓位预算。每分钟检查止盈和风控限制，净盈利含开平仓手续费、滑点和资金费。空仓时根据新收盘 5 分钟行情向模型请求方向，模型不可用时跳过开仓。</p>
+          <p>风控每分钟随行情检查，成交可能超出设定值。单日亏损按日初总权益计算，回撤按总权益峰值计算，两者都含浮动盈亏。熔断后缺报价的仓位会等待新行情再平仓。日亏达限需等到下一日手动恢复，回撤熔断后手动恢复会重设权益峰值。</p>
           <p>首次运行根据最近一根已收盘日线判断方向，以当前行情计入模拟成交。之后每个 UTC 交易日最多处理一次新信号。开仓持有在多空切换模式下默认做多。</p>
           <p>日线策略下每个币种使用独立虚拟资金，按实际资金费记录结算。强平按轮询到的标记价及结算价估算，可能遗漏两次轮询间的波动。强平后该币种停止开仓。</p>
           <p>涨跌幅取交易所滚动 24 小时数据。首次超出阈值时提醒一次，回落至阈值内后重新启用。暂停时保留模拟仓位，恢复时补算资金费，按最新行情继续。</p>

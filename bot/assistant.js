@@ -5,9 +5,10 @@ const { load, listMarkets } = require('../binance');
 const { createQuery } = require('./qq/market');
 const { parseModelOutput } = require('./ai');
 const { currentEntry, entryText } = require('./entry');
+const { riskSummary } = require('./risk');
 
 const modes = { market: '市场分析', depth: '挂单', distribution: '持仓分布', liquidation: '清算地图', whales: '巨鲸' };
-const strategies = { ai_scalp: 'AI 短线（2U止盈）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: '当前自定义策略' };
+const strategies = { ai_scalp: 'AI 短线（2U止盈与风控）', sma: '双均线', breakout: '通道突破', hold: '开仓持有', custom: '当前自定义策略' };
 const tools = ['status', 'portfolio', 'pnl', 'risk', 'strategy', 'backtest', ...Object.keys(modes)];
 const help = '可以问「现在一共赚了多少」「分析我的持仓风险」「分析 BTC 的方向和入场区间」「用双均线回测 ETH 最近三个月」。可追问「那 SOL 呢」或「换成通道突破」。';
 const stamp = t => new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
@@ -63,7 +64,7 @@ function localPlan(text, previous) {
   else if (/挂单|订单簿|盘口/.test(text)) tool = /分析|解读/.test(text) ? 'market' : 'depth';
   else if (/市场|行情|多空|价格|走势|怎么跌|为什么跌|为何跌|资金费率|币价|强弱|未平仓|涨幅|跌幅/.test(text)) tool = 'market';
   else if (symbols.length && /风险/.test(text) && !/仓位|持仓|模拟|账户/.test(text)) tool = 'market';
-  else if (/风险|敞口|危险|爆仓/.test(text)) tool = 'risk';
+  else if (/风险|风控|熔断|最长持仓|单笔最大亏损|单日亏损上限|回撤上限|敞口|危险|爆仓/.test(text)) tool = 'risk';
   else if (/赚|亏|盈亏|盈利|收益|利润|回报/.test(text)) tool = 'pnl';
   else if (/仓位|持仓|账户|仓了/.test(text)) tool = 'portfolio';
   else if (previous?.tool === 'backtest' && (days || requested.length) && !/是什么|什么策略/.test(text)) tool = 'backtest';
@@ -123,6 +124,7 @@ function portfolio(plan, state, now) {
     notes.push(strategies[settings.strategy] + (['sma', 'breakout'].includes(settings.strategy) ?
       ' ' + settings.fast + '/' + settings.slow + ' 日' : '') + ' · ' + settings.leverage + ' 倍杠杆');
   }
+  if (plan.tool === 'strategy' || plan.tool === 'risk') notes.push(...riskSummary(state));
   for (const symbol of symbols) {
     const p = positions[symbol];
     if (!p) { notes.push(symbol + ' 暂无模拟仓位快照'); continue; }

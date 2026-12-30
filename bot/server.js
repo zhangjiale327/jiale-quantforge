@@ -3,7 +3,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { initialState, scan, validate, scalpDefaults } = require('./robot.js');
+const { initialState, scan, restoreState, startState, scalpDefaults } = require('./robot.js');
+const { riskDefaults, resumeBlock } = require('./risk.js');
 const { makeChannels, notificationText } = require('./notify.js');
 const { createAiService } = require('./ai.js');
 const { createAssistant } = require('./assistant.js');
@@ -40,8 +41,8 @@ const staticFiles = new Set([
 ]);
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
 const interval = 60000;
-let state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : initialState(scalpDefaults);
-validate(state.settings);
+let state = fs.existsSync(stateFile) ? restoreState(JSON.parse(fs.readFileSync(stateFile, 'utf8'))) : initialState(scalpDefaults);
+const shouldScan = () => state.running || state.risk.pending?.length > 0;
 const assistant = createAssistant({ ai, state: () => state });
 let busy = false;
 let nextScan = 0;
@@ -54,13 +55,13 @@ function save(updated) {
 }
 
 async function tick() {
-  if (busy || !state.running) return;
+  if (busy || !shouldScan()) return;
   busy = true;
   nextScan = Date.now() + interval;
   try {
     const previous = state;
     const updated = await scan(state, undefined, ai.ask);
-    if (!state.running) return;
+    if (!shouldScan()) return;
     const events = updated.events.filter(event => !state.events.includes(event));
     save(updated);
     if (!updated.portfolio) ai.consider({ previous, updated, events });
@@ -75,7 +76,7 @@ async function tick() {
       events: state.events.map(event => events.includes(event) ? { ...event, delivery } : event)
     });
   } catch (error) {
-    if (state.running) save({ ...state, errors: { 行情: error.message }, lastScan: Date.now() });
+    if (shouldScan()) save({ ...state, errors: { 行情: error.message }, lastScan: Date.now() });
   } finally {
     busy = false;
   }
@@ -90,21 +91,18 @@ function runTick() {
 
 function start(settings) {
   if (state.running || busy) throw new Error('当前轮询尚未停止。');
-  const config = validate(settings);
-  const changed = Object.keys(config).some(key =>
-    key !== 'threshold' && JSON.stringify(config[key]) !== JSON.stringify(state.settings[key]));
+  const { changed, next } = startState(state, settings);
   if (changed && fs.existsSync(stateFile)) {
     fs.copyFileSync(stateFile, path.join(dataDir, 'paper-' + Date.now() + '.json'), fs.constants.COPYFILE_EXCL);
   }
-  const next = changed ? initialState(config) : { ...state, settings: config };
   if (changed) ai.discard();
-  save({ ...next, running: true, errors: {} });
+  save(next);
   runTick();
 }
 
 function status() {
   return {
-    ...state, busy, nextScan: state.running ? nextScan : null,
+    ...state, busy, riskDefaults, resumeBlock: resumeBlock(state), nextScan: shouldScan() ? nextScan : null,
     channels: channels.map(channel => channel.name), ai: ai.snapshot()
   };
 }
@@ -123,10 +121,10 @@ async function handle(request, response) {
   if (request.method === 'GET') {
     if (pathname === '/api/robot') return json(response, 200, status());
     if (pathname === '/api/robot/context') {
-      const { running, settings, lastScan, positions, errors, events } = state;
+      const { running, settings, lastScan, positions, errors, events, risk } = state;
       return json(response, 200, {
         mode: 'paper', market: 'binance-usdt-perpetual', interval: state.portfolio ? '5m' : '1d',
-        running, settings, portfolio: state.portfolio, lastScan, positions, errors, events: events.slice(0, 20)
+        running, settings, portfolio: state.portfolio, risk, lastScan, positions, errors, events: events.slice(0, 20)
       });
     }
     const file = pathname === '/' ? 'robot.html' : pathname.slice(1);
@@ -172,8 +170,8 @@ http.createServer((request, response) => {
   });
 }).listen(port, '127.0.0.1', () => {
   console.log('QuantForge 模拟机器人 ' + origin);
-  if (state.running) runTick();
+  if (shouldScan()) runTick();
   setInterval(() => {
-    if (state.running && Date.now() >= nextScan) runTick();
+    if (shouldScan() && Date.now() >= nextScan) runTick();
   }, 1000);
 });

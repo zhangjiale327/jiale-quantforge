@@ -67,3 +67,92 @@ test('模型失败、非法方向或交易所最低金额不满足时跳过开�
   assert.throws(() => parseDecisions('{"decisions":[{"symbol":"ASSETUSDT","action":"short","reason":"x"}]}',
     [{ symbol: 'ASSETUSDT' }], 'long'), /方向/);
 });
+
+test('单笔最大亏损触发风控平仓', async () => {
+  const limited = validate({ ...settings, maxLossUsdt: 1, maxHoldMinutes: 0, dailyLossLimitUsdt: 0, maxDrawdownPct: 0 });
+  const first = await scanScalp({ ...state(), settings: limited }, async symbol => quote(symbol, 10, base),
+    model({ ASSETUSDT: 'long', OTHERUSDT: 'skip' }), () => base);
+  const second = await scanScalp(first, async symbol => quote(symbol, symbol === 'ASSETUSDT' ? 8.8 : 10, base + 60000),
+    undefined, () => base + 60000);
+  assert.equal(second.positions.ASSETUSDT.account.units, 0);
+  assert.ok(second.events.some(item => item.type === 'risk' && /单笔预计亏损/.test(item.message)));
+});
+
+test('最长持仓时间触发风控平仓', async () => {
+  const limited = validate({ ...settings, maxLossUsdt: 0, maxHoldMinutes: 1, dailyLossLimitUsdt: 0, maxDrawdownPct: 0 });
+  const first = await scanScalp({ ...state(), settings: limited }, async symbol => quote(symbol, 10, base),
+    model({ ASSETUSDT: 'long', OTHERUSDT: 'skip' }), () => base);
+  const second = await scanScalp(first, async symbol => quote(symbol, 10, base + 60000),
+    undefined, () => base + 60000);
+  assert.equal(second.positions.ASSETUSDT.account.units, 0);
+  assert.ok(second.events.some(item => item.type === 'risk' && /最长持仓时间/.test(item.message)));
+});
+
+test('单日亏损上限触发组合熔断并暂停机器人', async () => {
+  const limited = validate({ ...settings, maxLossUsdt: 0, maxHoldMinutes: 0, dailyLossLimitUsdt: 1, maxDrawdownPct: 0 });
+  const first = await scanScalp({ ...state(), settings: limited, running: true }, async symbol => quote(symbol, 10, base),
+    model({ ASSETUSDT: 'long', OTHERUSDT: 'skip' }), () => base);
+  const second = await scanScalp(first, async symbol => quote(symbol, symbol === 'ASSETUSDT' ? 8.8 : 10, base + 60000),
+    undefined, () => base + 60000);
+  assert.equal(second.running, false);
+  assert.equal(second.risk.halted, true);
+  assert.match(second.risk.reason, /单日亏损/);
+  assert.equal(second.positions.ASSETUSDT.account.units, 0);
+});
+
+test('总权益回撤上限触发组合熔断并暂停机器人', async () => {
+  const limited = validate({ ...settings, maxLossUsdt: 0, maxHoldMinutes: 0, dailyLossLimitUsdt: 0, maxDrawdownPct: 1 });
+  const first = await scanScalp({ ...state(), settings: limited, running: true }, async symbol => quote(symbol, 10, base),
+    model({ ASSETUSDT: 'long', OTHERUSDT: 'skip' }), () => base);
+  const second = await scanScalp(first, async symbol => quote(symbol, symbol === 'ASSETUSDT' ? 8.8 : 10, base + 60000),
+    undefined, () => base + 60000);
+  assert.equal(second.running, false);
+  assert.equal(second.risk.halted, true);
+  assert.match(second.risk.reason, /总权益回撤/);
+  assert.equal(second.positions.ASSETUSDT.account.units, 0);
+});
+
+test('空单达到单笔净亏损时只平该币，含双边交易成本且不影响另一仓', async () => {
+  const config = validate({ ...settings, maxLossUsdt: 1 });
+  const first = await scanScalp({ ...initialState(config), running: true }, async s => quote(s, 10, base),
+    model({ ASSETUSDT: 'short', OTHERUSDT: 'long' }), () => base);
+  const second = await scanScalp(first, async s => quote(s, s === 'ASSETUSDT' ? 10.99 : 10, base + 60000),
+    undefined, () => base + 60000);
+  assert.equal(second.running, true);
+  assert.equal(second.positions.ASSETUSDT.account.units, 0);
+  assert.ok(second.positions.ASSETUSDT.realized < -1);
+  assert.ok(second.positions.OTHERUSDT.account.units > 0);
+  assert.equal(second.events.filter(e => e.risk === 'max_loss').length, 1);
+});
+
+test('组合达限时禁止询问模型和开新仓，单笔先平仍记录熔断', async () => {
+  const calls = [];
+  const config = validate({ ...settings, maxLossUsdt: 1, dailyLossLimitUsdt: 1 });
+  const first = await scanScalp({ ...initialState(config), running: true }, async s => quote(s, 10, base),
+    model({ ASSETUSDT: 'long' }), () => base);
+  const second = await scanScalp(first, async s => quote(s, s === 'ASSETUSDT' ? 8 : 10, base + 300000),
+    model({ OTHERUSDT: 'long' }, calls), () => base + 300000);
+  assert.equal(calls.length, 0);
+  assert.equal(second.portfolio.reserved, 0);
+  assert.equal(second.portfolio.cash, second.portfolio.equity);
+  assert.equal(second.events.filter(e => e.risk === 'daily_loss').length, 1);
+  assert.equal(second.events.filter(e => e.risk === 'max_loss').length, 1);
+  assert.equal(second.running, false);
+});
+
+test('共享盘熔断不以重复行情成交，恢复报价后只平剩余仓位', async () => {
+  const config = validate({ ...settings, maxLossUsdt: 0, dailyLossLimitUsdt: 1 });
+  const first = await scanScalp({ ...initialState(config), running: true }, async s => quote(s, 10, base),
+    model({ ASSETUSDT: 'long', OTHERUSDT: 'short' }), () => base);
+  const second = await scanScalp(first, async s => s === 'ASSETUSDT' ? quote(s, 8, base + 60000) : quote(s, 9, base),
+    undefined, () => base + 60000);
+  assert.deepEqual(second.risk.pending, ['OTHERUSDT']);
+  assert.equal(second.positions.ASSETUSDT.account.units, 0);
+  assert.ok(second.positions.OTHERUSDT.account.units < 0);
+  const flat = await scanScalp(second, async s => quote(s, 10, base + 120000), undefined, () => base + 120000);
+  assert.equal(flat.running, false);
+  assert.equal(flat.risk.pending.length, 0);
+  assert.equal(flat.portfolio.reserved, 0);
+  assert.equal(flat.events.filter(e => e.risk === 'daily_loss').length, 1);
+  assert.ok(Math.abs(flat.portfolio.equity - 100 - flat.portfolio.realized) < 1e-10);
+});

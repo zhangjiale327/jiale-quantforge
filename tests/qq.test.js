@@ -206,3 +206,15 @@ test('QQ 模拟盘指令只访问本机，不携带 QQ 凭证', async t => {
   assert.equal(calls[1].init.headers.Origin, 'http://127.0.0.1:8768');
   assert.equal(calls[1].init.body, '{}');
 });
+
+test('QQ 风控和策略展示四项限制，日亏熔断不能通过恢复指令绕过', async () => {
+  const { send, state, calls } = fixture();
+  state.settings = { ...state.settings, maxHoldMinutes: 0 };
+  assert.match(await send('风控'), /单笔最大亏损 100 USDT · 最长持仓 关闭/);
+  assert.match(await send('策略'), /单日亏损上限 500 USDT · 总权益回撤上限 10%/);
+  state.running = false;
+  Object.assign(state.risk, { halted: true, reason: '单日亏损达到上限', dailyLoss: 500 });
+  assert.match(await send('状态'), /风控已熔断/);
+  assert.match(await send('恢复'), /08:00/);
+  assert.ok(calls.every(call => !call.action));
+});
