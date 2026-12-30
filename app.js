@@ -23,6 +23,7 @@ let plot;
 let uploadRequest = 0;
 let binanceRequest;
 let localMarketSettings;
+let needsMarketData = true;
 const selectedSymbols = { perpetual: 'BTCUSDT', spot: 'BTCUSDT' };
 const directionLabels = { long: '只做多', short: '只做空', both: '多空切换' };
 const actionLabels = {
@@ -38,6 +39,19 @@ function status(message, error = false) {
 function updateMarketPicker() {
   const symbol = selectedSymbols[byId('binance-market').value];
   byId('search-market').textContent = `搜索币种 · ${symbol}`;
+}
+
+function updateRunButton() {
+  const button = byId('run-backtest');
+  button.disabled = Boolean(binanceRequest);
+  button.textContent = binanceRequest ? '正在获取行情…' : needsMarketData ? '获取行情并回测' : '运行回测';
+}
+
+function selectMarketData() {
+  cancelBinanceRequest();
+  needsMarketData = true;
+  updateRunButton();
+  status('点击获取行情并回测，更新当前结果。');
 }
 
 function showDemo() {
@@ -89,7 +103,8 @@ function setDataset(data, name, synthetic, market) {
   byId('data-name').textContent = dataset.name;
   byId('data-meta').textContent = `${integer.format(dataset.rows)} 条日线 · ${source}`;
   byId('data-range').textContent = `${start} 至 ${end}`;
-  byId('reset-data').hidden = synthetic;
+  needsMarketData = false;
+  updateRunButton();
   for (const [id, value] of [['start', start], ['end', end]]) {
     const field = byId(id);
     field.min = start;
@@ -106,7 +121,7 @@ function binanceStatus(message, error = false) {
 function cancelBinanceRequest() {
   binanceRequest?.abort();
   binanceRequest = undefined;
-  byId('load-binance').disabled = false;
+  updateRunButton();
   binanceStatus('');
 }
 
@@ -115,7 +130,8 @@ async function loadBinance() {
   const timer = setTimeout(() => request.abort(), 90000);
   binanceRequest = request;
   uploadRequest++;
-  byId('load-binance').disabled = true;
+  updateRunButton();
+  status('');
   binanceStatus('正在获取币安日线…');
 
   try {
@@ -140,7 +156,7 @@ async function loadBinance() {
     clearTimeout(timer);
     if (binanceRequest === request) {
       binanceRequest = undefined;
-      byId('load-binance').disabled = false;
+      updateRunButton();
     }
   }
 }
@@ -273,7 +289,6 @@ function renderResult() {
   setMetric('max-drawdown', metrics.maxDrawdown, percent, true);
   setMetric('sharpe', metrics.sharpe, value => value.toFixed(2));
   byId('baseline-return').textContent = `${benchmarkLabel()} ${percent(baseline.totalReturn)}`;
-  byId('annual-periods').textContent = `每年 ${config.periods} 个交易日`;
   const strategyName = byId('strategy').selectedOptions[0].textContent;
   const detail = perpetual ? ` · ${directionLabels[config.direction]} · ${config.leverage}×` : '';
   byId('run-info').textContent = `${runDataset.name} · ${strategyName}${detail} · ${curve[0].date} 至 ${curve.at(-1).date}`;
@@ -456,11 +471,18 @@ function download(content, type, suffix) {
 
 byId('settings').addEventListener('submit', event => {
   event.preventDefault();
-  runBacktest();
+  if (binanceRequest) return;
+  if (needsMarketData) loadBinance();
+  else runBacktest();
 });
+byId('settings').addEventListener('invalid', event => {
+  for (const details of event.target.closest('form').querySelectorAll('details')) {
+    if (details.contains(event.target)) details.open = true;
+  }
+}, true);
 byId('settings').addEventListener('input', event => {
   if (event.target.id.startsWith('binance-')) {
-    cancelBinanceRequest();
+    selectMarketData();
   } else if (event.target.id !== 'csv-file') {
     status('设置已修改，运行回测后更新结果。');
   }
@@ -471,17 +493,17 @@ byId('binance-market').addEventListener('change', () => {
   uploadRequest++;
   cancelBinanceRequest();
   showDemo();
+  selectMarketData();
 });
 MarketPicker.bind(byId('search-market'), {
   market: () => byId('binance-market').value,
   selected: () => [selectedSymbols[byId('binance-market').value]],
   select(symbol) {
     selectedSymbols[byId('binance-market').value] = symbol;
-    cancelBinanceRequest();
+    selectMarketData();
     updateMarketPicker();
   }
 });
-byId('load-binance').addEventListener('click', loadBinance);
 byId('csv-file').addEventListener('change', async event => {
   const file = event.target.files[0];
   if (!file) return;
@@ -567,4 +589,5 @@ byId('binance-end').max = previousDay;
 const studio = createStrategyStudio();
 updateStrategy();
 showDemo();
+selectMarketData();
 studio.start();

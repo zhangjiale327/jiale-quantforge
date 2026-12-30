@@ -58,6 +58,8 @@ function updateFields() {
   fields.fast.disabled = fields.slow.disabled = get('periods').hidden;
   if (!state) return;
   const values = settings();
+  get('selected-symbols').textContent = values.symbols.length
+    ? values.symbols.join('、') : '尚未选择合约';
   const changed = Object.keys(values).some(key => key !== 'threshold' &&
     JSON.stringify(values[key]) !== JSON.stringify(state.settings[key]));
   get('account-change').hidden = !state.lastScan || !changed;
@@ -199,6 +201,10 @@ MarketPicker.bind(get('search-market'), {
     fields.symbols.dispatchEvent(new Event('input', { bubbles: true }));
   }
 });
+form.addEventListener('invalid', event => {
+  const details = event.target.closest('details');
+  if (details) details.open = true;
+}, true);
 form.addEventListener('input', updateFields);
 form.addEventListener('submit', async event => {
   event.preventDefault();

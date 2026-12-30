@@ -20,7 +20,7 @@
   </header>
   <main>
     <div class="page-heading">
-      <div><h1>模拟机器人</h1><p>币安 USDT 永续合约 · 每分钟检查行情 · 按 UTC 日线生成信号</p></div>
+      <h1>模拟机器人</h1>
       <strong id="state" role="status">连接中</strong>
     </div>
     <div id="offline" class="panel" hidden>
@@ -30,11 +30,14 @@
     </div>
     <div class="workspace" id="dashboard" hidden>
       <section class="panel controls">
-        <h2>监控设置</h2>
+        <h2 class="sr-only">监控设置</h2>
         <form id="settings">
           <fieldset id="inputs">
-            <label class="source-field">合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="340" spellcheck="false"></label>
             <button id="search-market" type="button" class="button secondary search-market">搜索并选择合约</button>
+            <details class="method advanced-settings">
+              <summary id="selected-symbols">已选合约</summary>
+              <label class="source-field">编辑合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="340" spellcheck="false"></label>
+            </details>
             <label class="source-field">24 小时涨跌提醒（±%）<input name="threshold" type="number" min="0.01" max="1000" step="any" required></label>
             <label class="source-field">日线策略
               <select name="strategy">
@@ -43,7 +46,7 @@
                 <option value="hold">开仓持有</option>
               </select>
             </label>
-            <p class="source-hint"><a href="index.html#factory">从策略工厂创建</a> · 保存后可在此选用</p>
+            <p class="source-hint"><a href="index.html#factory">新建策略</a></p>
             <p class="source-hint" id="custom-summary" hidden></p>
             <div id="periods" class="grid settings-row">
               <label><span id="short-period">快线周期</span><input name="fast" type="number" min="1" max="499" required></label>
@@ -70,8 +73,8 @@
           <button id="toggle" type="submit" class="button primary">启动模拟盘</button>
           <p role="alert" class="status error" id="problem"></p>
         </form>
-        <div class="channels">
-          <h2>通知渠道</h2>
+        <details class="channels">
+          <summary>通知与 QQ 控制</summary>
           <p id="channels"></p>
           <a href="http://127.0.0.1:8769/" target="_blank" rel="noreferrer">连接 QQ 官方机器人 →</a>
           <p class="source-hint">在项目目录运行 <code>node bot/qq/server.js</code>，用手机 QQ 扫码后即可私聊查询和控制模拟盘。</p>
@@ -79,11 +82,11 @@
             <summary>接入钉钉或 QQ 群</summary>
             <p>在本机项目目录复制 <code>.env.example</code> 为 <code>.env</code>。钉钉填写群机器人 Webhook 和加签密钥，QQ 群填写 OneBot v11 网关、令牌和群号。保存后重启本机服务。</p>
           </details>
-        </div>
+        </details>
       </section>
       <div class="results">
         <section class="panel">
-          <div class="panel-heading"><div><h2>行情与持仓</h2><p id="last-scan"></p></div><span class="simulated">模拟盘</span></div>
+          <div class="panel-heading"><div><h2>行情与持仓</h2><p id="last-scan"></p></div></div>
           <p id="feed-error" class="negative" role="alert" hidden></p>
           <div class="table-wrapper">
             <table>
@@ -91,11 +94,11 @@
               <tbody id="positions"></tbody>
             </table>
           </div>
-          <div id="reasons"></div>
+          <details class="position-details"><summary>信号详情</summary><div id="reasons"></div></details>
         </section>
         <section class="panel">
           <div class="panel-heading">
-            <div><h2>告警与成交</h2><p>按本机时间显示，最新事件在前。</p></div>
+            <h2>告警与成交</h2>
             <select id="filter" aria-label="筛选事件">
               <option value="all">全部事件</option>
               <option value="move">涨跌提醒</option>

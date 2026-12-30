@@ -18,7 +18,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong><span class="brand-divider"></span><span>量化研究工作台</span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong></div>
     <nav aria-label="工作台">
       <a href="#backtest">策略回测</a>
       <a href="#center">策略中心</a>
@@ -29,13 +29,13 @@
   </header>
   <main id="backtest">
     <div class="page-heading">
-      <div><h1>策略回测</h1><p>用币安日线测试策略，查看收益、回撤和交易成本。</p></div>
+      <h1>策略回测</h1>
       <button type="button" id="export-report" class="button secondary" disabled>下载报告 <span aria-hidden="true">↓</span></button>
     </div>
 
     <div class="workspace">
       <section class="panel controls" aria-labelledby="controls-title">
-        <h2 id="controls-title">回测设置</h2>
+        <h2 id="controls-title" class="sr-only">回测设置</h2>
         <form id="settings">
           <fieldset>
             <legend>行情与市场</legend>
@@ -49,23 +49,25 @@
               <label>获取起始日<input type="date" id="binance-start"></label>
               <label>获取结束日<input type="date" id="binance-end"></label>
             </div>
-            <p class="source-hint">按 UTC 获取已收盘的日线。</p>
-            <button type="button" id="load-binance" class="button secondary">获取行情并回测</button>
             <p id="binance-status" class="status" role="status"></p>
-            <div class="dataset">
-              <strong id="data-name">合成示例行情</strong>
-              <small id="data-meta"></small>
-              <small id="data-range"></small>
-            </div>
-            <div class="data-actions">
-              <label class="button secondary upload"><input id="csv-file" type="file" accept=".csv,text/csv">导入现货 CSV</label>
-              <button type="button" class="text-button" id="reset-data" hidden>恢复示例</button>
-              <details class="method"><summary>CSV 字段</summary><code>date,open,high,low,close</code><br>日期格式 YYYY-MM-DD，UTF-8 编码。</details>
-            </div>
-            <div class="grid settings-row">
-              <label>回测开始日期<input type="date" id="start" required></label>
-              <label>回测结束日期<input type="date" id="end" required></label>
-            </div>
+            <details class="method advanced-settings">
+              <summary>数据与回测区间</summary>
+              <div class="dataset">
+                <strong id="data-name">合成示例行情</strong>
+                <small id="data-meta"></small>
+                <small id="data-range"></small>
+              </div>
+              <div class="data-actions">
+                <label class="button secondary upload"><input id="csv-file" type="file" accept=".csv,text/csv">导入现货 CSV</label>
+                <button type="button" class="text-button" id="reset-data">使用示例</button>
+                <details class="method"><summary>CSV 格式</summary><code>date,open,high,low,close</code><br>日期格式 YYYY-MM-DD，UTF-8 编码。</details>
+              </div>
+              <p class="source-hint">按 UTC 读取已收盘日线，可在已加载数据内缩短回测区间。</p>
+              <div class="grid settings-row">
+                <label>回测开始日期<input type="date" id="start" required></label>
+                <label>回测结束日期<input type="date" id="end" required></label>
+              </div>
+            </details>
           </fieldset>
           <fieldset id="contract-settings">
             <legend>永续合约 · 全仓模拟</legend>
@@ -79,7 +81,10 @@
               </label>
               <label>杠杆倍数<input type="number" id="leverage" value="1" min="1" max="125" step="1" required></label>
             </div>
-            <label class="source-field">估算维持保证金率（%）<input id="maintenanceRate" type="number" min="0.0001" max="99.99" step="any" value="0.5" required></label>
+            <details class="method advanced-settings">
+              <summary>保证金设置</summary>
+              <label class="source-field">估算维持保证金率（%）<input id="maintenanceRate" type="number" min="0.0001" max="99.99" step="any" value="0.5" required></label>
+            </details>
           </fieldset>
           <fieldset>
             <legend>策略</legend>
@@ -97,13 +102,18 @@
             <div class="grid">
               <label><span id="capital-label">初始资金</span><input id="capital" type="number" value="100000" min="1" max="1000000000000" step="any" required></label>
               <label><span id="exposure-label">入场仓位（%）</span><input id="exposure" type="number" value="100" min="0.0001" max="100" step="any" required></label>
-              <label>手续费（bp）<input id="fee" type="number" value="5" min="0" max="1000" step="any" required></label>
-              <label>单边滑点（bp）<input id="slippage" type="number" value="3" min="0" max="1000" step="any" required></label>
-              <label>下单数量步长<input id="lot" type="number" value="1" min="0.00000001" max="1000000" step="any" required></label>
-              <label>年化交易日<input id="periods" type="number" value="252" min="1" max="366" step="1" required></label>
             </div>
+            <details class="method advanced-settings">
+              <summary>成交成本与高级设置</summary>
+              <div class="grid settings-row">
+                <label>手续费（bp）<input id="fee" type="number" value="5" min="0" max="1000" step="any" required></label>
+                <label>单边滑点（bp）<input id="slippage" type="number" value="3" min="0" max="1000" step="any" required></label>
+                <label>下单数量步长<input id="lot" type="number" value="1" min="0.00000001" max="1000000" step="any" required></label>
+                <label>年化交易日<input id="periods" type="number" value="252" min="1" max="366" step="1" required></label>
+              </div>
+            </details>
           </fieldset>
-          <button type="submit" class="button primary">运行回测 <span aria-hidden="true">→</span></button>
+          <button id="run-backtest" type="submit" class="button primary">获取行情并回测</button>
           <p id="status" class="status" role="status"></p>
         </form>
       </section>
@@ -111,9 +121,9 @@
       <div class="results">
         <section class="metrics" aria-label="回测指标">
           <div class="panel metric"><span>累计收益</span><strong id="total-return">—</strong><small id="baseline-return">—</small></div>
-          <div class="panel metric"><span>年化收益</span><strong id="annual-return">—</strong><small id="annual-periods">—</small></div>
-          <div class="panel metric"><span>最大回撤</span><strong id="max-drawdown">—</strong><small>按收盘权益计算</small></div>
-          <div class="panel metric"><span>夏普比率</span><strong id="sharpe">—</strong><small>无风险利率按 0 计算</small></div>
+          <div class="panel metric"><span>年化收益</span><strong id="annual-return">—</strong></div>
+          <div class="panel metric"><span>最大回撤</span><strong id="max-drawdown">—</strong></div>
+          <div class="panel metric"><span>夏普比率</span><strong id="sharpe">—</strong></div>
         </section>
         <section class="panel chart-panel" aria-labelledby="chart-title">
           <div class="panel-heading">
@@ -160,13 +170,14 @@
             <p>开仓预算含保证金和手续费。全仓模式下，账户全部余额支持当前仓位。资金费按结算时的持仓和标记价收付，正费率下多头支付、空头收取。UTC 零点资金费计入开盘交易前的仓位。</p>
             <p>日终按标记价估值。用固定维持保证金率和标记价日内高低点估算强平，假设日内极值先于日内资金费结算。触发后结束交易，按剩余余额记录后续权益。实际强平受风险档位、价格路径及清算费用影响。</p>
           </div>
+          <p>年化收益按设定的年交易日数计算，最大回撤按收盘权益计算，夏普比率的无风险利率取 0。</p>
         </details>
       </div>
     </div>
   </main>
   <main id="center" class="studio" hidden>
     <div class="page-heading">
-      <div><h1>策略中心</h1><p>使用相同行情、资金和交易成本对比各策略。</p></div>
+      <h1>策略中心</h1>
       <button type="button" class="button primary compact" id="new-strategy">＋ 新建策略</button>
     </div>
     <div class="panel market-strip">
@@ -179,15 +190,13 @@
         <button type="button" data-scope="builtin" aria-pressed="false">内置策略</button>
         <button type="button" data-scope="custom" aria-pressed="false">我的策略</button>
       </div>
-      <span class="storage-note">自定义策略仅保存在当前浏览器</span>
     </div>
     <p class="status" id="catalog-status" role="status"></p>
     <div id="catalog" class="catalog"></div>
   </main>
   <main id="factory" class="studio" hidden>
     <div class="page-heading">
-      <div><h1>策略工厂</h1><p>组合每日收盘信号，下一交易日开盘模拟成交。</p></div>
-      <a class="text-button" href="#center">查看策略中心 →</a>
+      <h1>策略工厂</h1>
     </div>
     <form id="builder" class="builder" novalidate>
       <div class="builder-fields">
@@ -230,7 +239,7 @@
             <label>止盈（%）<input id="take-profit" type="number" min="0" step="any" placeholder="关闭"></label>
             <label>止损（%）<input id="stop-loss" type="number" min="0" max="99.99" step="any" placeholder="关闭"></label>
           </div>
-          <p class="source-hint">按收盘价相对开仓价的有利或不利变动判断。触发止盈或止损即发出平仓信号。留空或填 0 可关闭。</p>
+          <p class="source-hint">收盘判断，下一交易日成交。留空或填 0 可关闭。</p>
         </section>
       </div>
       <aside class="panel preview">
@@ -252,7 +261,7 @@
           <div id="preview-stats" class="studio-stats"></div>
         </div>
         <p id="preview-error" class="status error" role="status"></p>
-        <div class="rule-summary" id="rule-summary"></div>
+        <details class="method advanced-settings"><summary>策略规则摘要</summary><div class="rule-summary" id="rule-summary"></div></details>
         <div class="save-actions">
           <button class="button primary" type="submit" value="backtest">保存并回测 →</button>
           <button class="button secondary" type="submit" value="center">保存到策略中心</button>
