@@ -124,13 +124,22 @@ function connect({ appId, appSecret }, onEvent, onStatus, { request = fetch, Soc
     }
   }
 
+  async function sendGroup(group, content) {
+    if (stopped || typeof group !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(group) ||
+        typeof content !== 'string' || !content) throw new Error('QQ 群推送不可用');
+    await api('/v2/groups/' + encodeURIComponent(group) + '/messages',
+      { content, msg_type: 0 }, await token());
+  }
+
   open();
-  return () => {
+  function stop() {
     stopped = true;
     clearTimeout(reconnect);
     controller.abort();
     closeSocket();
-  };
+  }
+  stop.sendGroup = sendGroup;
+  return stop;
 }
 
 module.exports = { connect };

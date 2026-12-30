@@ -4,13 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { connect } = require('./gateway');
+const { createMarketMonitor } = require('./alerts');
 const { createCommands, paper, validId } = require('./commands');
 
 const host = '127.0.0.1:8769';
 const dataFile = path.resolve(__dirname, '../../.quantforge/qq.json');
 
-function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = connect, robot = paper }) {
-  let binding, commands, disconnect, scan, image, timeout;
+function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = connect, robot = paper, monitorFactory }) {
+  let binding, commands, disconnect, scan, image, timeout, monitor;
   let phase = 'idle', warning = '';
   function save(next) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -25,6 +26,12 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
   function online() {
     commands = createCommands(binding, save, { robot });
     disconnect = gateway(binding, commands.receive, status);
+    monitor = monitorFactory?.({
+      async notify(text) {
+        if (!binding?.group || !disconnect?.sendGroup) throw new Error('群聊未绑定');
+        await disconnect.sendGroup(binding.group, text);
+      }
+    });
   }
   function stopScan() {
     clearTimeout(timeout);
@@ -36,6 +43,8 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     stopScan();
     commands?.stop();
     disconnect?.();
+    monitor?.stop();
+    monitor = null;
     commands = disconnect = null;
     status('idle');
   }
@@ -84,7 +93,8 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     if (action === '/cancel' && scan) { stopScan(); status('idle'); }
     return {
       phase, warning, image, bound: !!binding, group: !!binding?.group,
-      pin: phase === 'online' ? commands.pair() : undefined
+      pin: phase === 'online' ? commands.pair() : undefined,
+      monitor: monitor?.snapshot()
     };
   }
 
@@ -132,7 +142,7 @@ async function start() {
     qr.make();
     return qr.createDataURL(5);
   }
-  const bridge = createBridge({ startQrConnect, qrImage });
+  const bridge = createBridge({ startQrConnect, qrImage, monitorFactory: createMarketMonitor });
   const server = createServer(bridge);
   server.once('error', error => {
     bridge.stop();

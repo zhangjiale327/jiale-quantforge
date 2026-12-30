@@ -12,7 +12,7 @@ async function refresh(action = 'status') {
   try {
     const result = await fetch('/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     if (!result.ok) throw new Error();
-    const { phase, warning, bound, group, image, pin } = await result.json();
+    const { phase, warning, bound, group, image, pin, monitor } = await result.json();
     if (id !== sequence) return;
     get('status').textContent = labels[phase];
     get('qr').hidden = !image;
@@ -30,6 +30,17 @@ async function refresh(action = 'status') {
       '用本人手机 QQ 扫码，选择一个专用机器人并确认授权。请勿转发二维码。';
     get('group').textContent = group ? '已开放一个群，仅绑定成员可用指令。' : '群聊控制已关闭，默认仅限本人私聊。';
     get('error').textContent = warning;
+    const coverage = monitor?.coverage || [];
+    const total = coverage.reduce((sum, item) => sum + item.total, 0);
+    const ready = coverage.reduce((sum, item) => sum + item.ready, 0);
+    const count = coverage.reduce((sum, item) => sum + item.count, 0);
+    get('market-monitor').textContent = monitor
+      ? `滚动 5 分钟上涨 ≥10% · 每 10 秒采样 · 已就绪 ${ready}/${total}，已取价 ${count} · ` +
+        (monitor.errors.length ? monitor.errors.join('、') : ready < total ? '部分合约预热中' : '运行中')
+      : '等待 QQ 机器人启动';
+    const alert = monitor?.lastAlert;
+    get('market-monitor-alert').textContent = alert
+      ? `最近预警 ${alert.symbol} +${alert.change.toFixed(2)}% · ${monitor.delivery}` : '暂无本轮预警';
   } catch {
     if (id === sequence) {
       get('qr').hidden = get('pin').hidden = true;
