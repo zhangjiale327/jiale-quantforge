@@ -41,6 +41,11 @@
         </dl>
         <p id="group"></p>
         <h2>全市场涨幅预警</h2>
+        <form id="monitor-settings" class="monitor-settings">
+          <label>5 分钟涨幅阈值（%）<input id="monitor-threshold" name="threshold" type="number" min="0.01" max="1000" step="any" value="3" required></label>
+          <button class="button secondary" type="submit">保存</button>
+        </form>
+        <p id="monitor-settings-status" role="status"></p>
         <p id="market-monitor">等待监控启动</p>
         <p id="market-monitor-alert"></p>
       </section>

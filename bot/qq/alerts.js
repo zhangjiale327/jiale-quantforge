@@ -10,9 +10,17 @@ const interval = 10000;
 const windowMs = 5 * 60000;
 const maxGap = 25000;
 const catalogAge = 5 * 60000;
-const threshold = 10;
+const defaultThreshold = 3;
 
-function createDetector() {
+function validateThreshold(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value > 1000) {
+    throw new Error('涨幅阈值须为 0.01% 至 1000%。');
+  }
+  return value;
+}
+
+function createDetector(initialThreshold = defaultThreshold) {
+  let threshold = validateThreshold(initialThreshold);
   const history = new Map();
   function update(market, symbols, prices, time) {
     const alerts = [];
@@ -44,7 +52,7 @@ function createDetector() {
       const above = change >= threshold - 1e-10;
       if (above && !state.above) {
         alerts.push({ market: market.label, symbol: row.symbol, time, price, previousPrice: baseline.price,
-          previousTime: baseline.time, change });
+          previousTime: baseline.time, change, threshold });
       }
       state.above = above;
     }
@@ -53,18 +61,24 @@ function createDetector() {
     }
     return { alerts, count: valid.size, ready };
   }
-  return { update };
+  return { update, setThreshold(value) { threshold = validateThreshold(value); } };
 }
 
 function formatAlerts(alerts) {
   const time = new Date(alerts[0].time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-  return ['🚨 币安全市场合约涨幅预警', '滚动5分钟涨幅达到10%', time + '（北京时间）', '',
+  return ['🚨 币安全市场合约涨幅预警', `滚动5分钟涨幅达到${alerts[0].threshold}%`, time + '（北京时间）', '',
     ...alerts.map(alert => `${alert.symbol} · ${alert.market} · +${alert.change.toFixed(2)}%\n${alert.previousPrice} → ${alert.price}`)]
     .join('\n');
 }
 
-function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStart = true } = {}) {
-  const detector = createDetector();
+function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStart = true,
+  threshold: initialThreshold = defaultThreshold } = {}) {
+  let threshold = validateThreshold(initialThreshold);
+  const detector = createDetector(threshold);
+  function setThreshold(value) {
+    threshold = validateThreshold(value);
+    detector.setThreshold(threshold);
+  }
   const catalog = new Map();
   const coverage = new Map();
   const failures = new Map();
@@ -96,7 +110,7 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
     const prices = await get(market.prices);
     if (!Array.isArray(prices)) throw new Error('合约行情格式异常');
     const time = now();
-    return { ...detector.update(market, info.symbols, prices, time), total: info.symbols.size, time };
+    return { symbols: info.symbols, prices, time };
   }
 
   async function tick() {
@@ -109,11 +123,12 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
       for (const [index, result] of results.entries()) {
         const market = markets[index];
         if (result.status === 'fulfilled') {
-          const data = result.value;
-          coverage.set(market.id, { label: market.label, total: data.total, count: data.count, ready: data.ready, time: data.time });
+          const { symbols, prices, time } = result.value;
+          const data = detector.update(market, symbols, prices, time);
+          coverage.set(market.id, { label: market.label, total: symbols.size, count: data.count, ready: data.ready, time });
           failures.delete(market.id);
           alerts.push(...data.alerts);
-          lastScan = Math.max(lastScan || 0, data.time);
+          lastScan = Math.max(lastScan || 0, time);
         } else {
           failures.set(market.id, market.label + '行情获取失败');
         }
@@ -150,7 +165,7 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
     tick();
     timer = setInterval(tick, interval);
   }
-  return { tick, snapshot, flush: () => notification, stop() { stopped = true; clearInterval(timer); } };
+  return { tick, snapshot, setThreshold, flush: () => notification, stop() { stopped = true; clearInterval(timer); } };
 }
 
-module.exports = { createDetector, createMarketMonitor, formatAlerts, markets };
+module.exports = { createDetector, createMarketMonitor, formatAlerts, markets, defaultThreshold, validateThreshold };

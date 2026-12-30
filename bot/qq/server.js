@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { connect } = require('./gateway');
-const { createMarketMonitor } = require('./alerts');
+const { createMarketMonitor, defaultThreshold, validateThreshold } = require('./alerts');
 const { createCommands, paper, validId } = require('./commands');
 
 const host = '127.0.0.1:8769';
@@ -13,6 +13,21 @@ const dataFile = path.resolve(__dirname, '../../.quantforge/qq.json');
 function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = connect, robot = paper, monitorFactory }) {
   let binding, commands, disconnect, scan, image, timeout, monitor;
   let phase = 'idle', warning = '';
+  const settingsFile = path.join(path.dirname(file), 'market-alert-settings.json');
+  let threshold = defaultThreshold;
+  if (monitorFactory && fs.existsSync(settingsFile)) {
+    try { threshold = validateThreshold(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).threshold); }
+    catch { threshold = defaultThreshold; }
+  }
+
+  function setThreshold(value) {
+    const next = validateThreshold(value);
+    fs.mkdirSync(path.dirname(settingsFile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(settingsFile + '.tmp', JSON.stringify({ threshold: next }), { mode: 0o600 });
+    fs.renameSync(settingsFile + '.tmp', settingsFile);
+    threshold = next;
+    monitor?.setThreshold(next);
+  }
   function save(next) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 });
@@ -27,6 +42,7 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     commands = createCommands(binding, save, { robot });
     disconnect = gateway(binding, commands.receive, status);
     monitor = monitorFactory?.({
+      threshold,
       async notify(text) {
         if (!binding?.group || !disconnect?.sendGroup) throw new Error('群聊未绑定');
         await disconnect.sendGroup(binding.group, text);
@@ -82,7 +98,8 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     }, { displayQrCodeToConsole: false, source: 'quantforge' });
   }
 
-  function act(action) {
+  function act(action, data) {
+    if (action === '/monitor-threshold') setThreshold(data?.threshold);
     if (action === '/connect') begin();
     if (action === '/disconnect') {
       fs.rmSync(file, { force: true });
@@ -94,7 +111,7 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     return {
       phase, warning, image, bound: !!binding, group: !!binding?.group,
       pin: phase === 'online' ? commands.pair() : undefined,
-      monitor: monitor?.snapshot()
+      monitor: monitor?.snapshot(), threshold
     };
   }
 
@@ -127,6 +144,24 @@ function createServer(bridge) {
       }
       if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
           req.headers['content-type'] !== 'application/json') return end(403);
+      if (req.url === '/monitor-threshold') {
+        (async () => {
+          const buffers = [];
+          let bytes = 0;
+          for await (const chunk of req) {
+            bytes += chunk.length;
+            if (bytes > 1024) return end(413, JSON.stringify({ error: '设置内容过长' }));
+            buffers.push(chunk);
+          }
+          try {
+            const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+            end(200, JSON.stringify(bridge.act(req.url, data)));
+          } catch (error) {
+            end(400, JSON.stringify({ error: error.message }));
+          }
+        })().catch(() => end(500, JSON.stringify({ error: '保存设置失败' })));
+        return;
+      }
       if (!['/status', '/connect', '/cancel', '/disconnect', '/retry'].includes(req.url)) return end(404);
       end(200, JSON.stringify(bridge.act(req.url)));
     } catch { end(500); }
