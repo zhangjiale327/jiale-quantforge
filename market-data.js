@@ -2,6 +2,8 @@
 
 // Shared by the static site and the QQ service. No trading credentials or order APIs.
 const MarketIntel = (() => {
+  const { shared, ttl } = typeof module === 'undefined' ? BinanceMarket.cache : require('./market-cache');
+
   // Fixed public leaderboard sample, selected 2026-12-30. Only the addresses are frozen.
   const defaults = [
     '0xdf954bbe619273a56e0cfa90dad8382195dc7d72',
@@ -101,7 +103,7 @@ const MarketIntel = (() => {
   async function request(url, options, signal) {
     const timeout = AbortSignal.timeout(9500);
     const response = await fetch(url, {
-      ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error', credentials: 'omit'
+      ...options, cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error', credentials: 'omit'
     });
     if (!response.ok) {
       const message = { 400: '合约无效或接口不支持', 429: '请求过频', 418: '请求过频', 451: '当前地区不可用' };
@@ -112,7 +114,29 @@ const MarketIntel = (() => {
     return response.json();
   }
 
-  async function binance(input, signal) {
+  // Local console and QQ can share the same upstream requests. A standalone
+  // site never contacts localhost, and a standalone QQ gateway still works.
+  async function viaLocal(data, fallback, signal) {
+    const origin = 'http://127.0.0.1:8768';
+    if (typeof module === 'undefined' && location.origin !== origin) return fallback();
+    const timeout = AbortSignal.timeout(22000);
+    let response;
+    try {
+      response = await fetch(origin + '/api/market', {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify(data), redirect: 'error', credentials: 'omit',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      });
+    } catch (error) {
+      if (signal?.aborted || timeout.aborted) throw error;
+      return fallback();
+    }
+    if (response.status === 404) return fallback();
+    if (!response.ok) throw new Error('本机行情查询失败');
+    return response.json();
+  }
+
+  async function binance(input, signal, { force = false } = {}) {
     const pair = symbol(input);
     const out = { pair, errors: {} };
     const stats = { period: '5m', limit: 289 };
@@ -138,9 +162,11 @@ const MarketIntel = (() => {
       const url = new URL((params.period ? '/futures/data/' : '/fapi/v1/') + path, 'https://fapi.binance.com');
       url.search = new URLSearchParams({ symbol: pair, ...params });
       try {
-        const data = await request(url, {}, signal);
-        if (data.symbol && data.symbol !== pair) throw new Error('合约不符');
-        out[key] = parse(data);
+        out[key] = await shared.get(url.href, ttl.quote, async upstream => {
+          const data = await request(url, {}, upstream);
+          if (data.symbol && data.symbol !== pair) throw new Error('合约不符');
+          return parse(data);
+        }, { signal, force });
       } catch (error) {
         out.errors[key] = error.name === 'TimeoutError' ? '超时' : error instanceof TypeError ? '连接失败' : error.message;
       }
@@ -167,8 +193,15 @@ const MarketIntel = (() => {
     return { wallet, positions, time: time(state.time) };
   }
 
-  async function sample(list = defaults, signal) {
+  async function sample(list = defaults, signal, { force = false } = {}) {
     const queue = addresses(list.join(' '));
+    const key = 'hyperliquid:clearinghouseState:' + [...queue].sort().join(',');
+    return shared.get(key, ttl.wallets, upstream => collect(queue, upstream), {
+      signal, force, cacheable: result => result.wallets.length === result.total
+    });
+  }
+
+  async function collect(queue, signal) {
     const total = queue.length, results = [];
     let limited = false;
     const deadline = AbortSignal.timeout(18000);
@@ -190,7 +223,7 @@ const MarketIntel = (() => {
     await Promise.all(Array.from({ length: 4 }, worker));
     signal?.throwIfAborted();
     return {
-      total, limited, wallets: results.map(r => r.wallet), positions: results.flatMap(r => r.positions),
+      sampledAt: Date.now(), total, limited, wallets: results.map(r => r.wallet), positions: results.flatMap(r => r.positions),
       time: results.length ? Math.min(...results.map(r => r.time)) : null
     };
   }
@@ -234,7 +267,7 @@ const MarketIntel = (() => {
     return [...bins.values()].sort((a, b) => b.low - a.low);
   }
 
-  return { defaults, addresses, symbol, binance, readWallet, sample, select, changes, priceStep, buckets, oiChange, imbalance, alerts };
+  return { defaults, addresses, symbol, viaLocal, binance, readWallet, sample, select, changes, priceStep, buckets, oiChange, imbalance, alerts };
 })();
 
 if (typeof module !== 'undefined') module.exports = MarketIntel;

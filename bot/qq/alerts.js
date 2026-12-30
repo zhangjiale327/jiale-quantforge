@@ -1,5 +1,7 @@
 'use strict';
 
+const { exchangeInfo } = require('../../binance');
+const { create, shared } = require('../../market-cache');
 const markets = [
   { id: 'usd', label: 'U本位', catalog: 'https://fapi.binance.com/fapi/v1/exchangeInfo',
     prices: 'https://fapi.binance.com/fapi/v2/ticker/price' },
@@ -9,7 +11,6 @@ const markets = [
 const interval = 10000;
 const windowMs = 5 * 60000;
 const maxGap = 25000;
-const catalogAge = 5 * 60000;
 const defaultThreshold = 3;
 
 function validateThreshold(value) {
@@ -79,7 +80,7 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
     threshold = validateThreshold(value);
     detector.setThreshold(threshold);
   }
-  const catalog = new Map();
+  const cache = request === fetch && now === Date.now ? shared : create({ now });
   const coverage = new Map();
   const failures = new Map();
   let stopped = false;
@@ -90,27 +91,22 @@ function createMarketMonitor({ notify, request = fetch, now = Date.now, autoStar
   let delivery = '';
   let notification = Promise.resolve();
 
-  async function get(url) {
-    const response = await request(url, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+  async function get(url, signal = AbortSignal.timeout(8000)) {
+    const response = await request(url, { signal, redirect: 'error', cache: 'no-store' });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     return response.json();
   }
 
   async function collect(market) {
-    let info = catalog.get(market.id);
-    if (!info || now() - info.time >= catalogAge) {
-      const data = await get(market.catalog);
-      if (!Array.isArray(data.symbols)) throw new Error('合约目录格式异常');
-      const symbols = new Set(data.symbols.filter(item => (item.status ?? item.contractStatus) === 'TRADING')
-        .map(item => item.symbol));
-      if (!symbols.size) throw new Error('合约目录为空');
-      info = { symbols, time: now() };
-      catalog.set(market.id, info);
-    }
+    const data = await exchangeInfo(new URL(market.catalog), signal => get(market.catalog, signal),
+      AbortSignal.timeout(8000), cache);
+    const symbols = new Set(data.symbols.filter(item => (item.status ?? item.contractStatus) === 'TRADING')
+      .map(item => item.symbol));
+    if (!symbols.size) throw new Error('合约目录为空');
     const prices = await get(market.prices);
     if (!Array.isArray(prices)) throw new Error('合约行情格式异常');
     const time = now();
-    return { symbols: info.symbols, prices, time };
+    return { symbols, prices, time };
   }
 
   async function tick() {

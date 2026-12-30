@@ -2,8 +2,6 @@
 
 const MarketPicker = (() => {
   const pageSize = 40;
-  const cacheTime = 5 * 60 * 1000;
-  const cache = new Map();
 
   function matchingMarkets(markets, keyword) {
     const query = keyword.toUpperCase().replace(/[\s/\-]/g, '');
@@ -111,11 +109,8 @@ const MarketPicker = (() => {
       summary.textContent = '正在获取币安市场目录…';
       const timer = setTimeout(() => controller.abort(), 20000);
       try {
-        const saved = cache.get(market);
-        const entries = saved && Date.now() - saved.time < cacheTime
-          ? saved.entries : await BinanceMarket.listMarkets(market, controller.signal);
+        const entries = await BinanceMarket.listMarkets(market, controller.signal);
         if (request !== controller || !dialog.open) return;
-        cache.set(market, { entries, time: saved?.entries === entries ? saved.time : Date.now() });
         markets = entries;
         query.disabled = false;
         search();

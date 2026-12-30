@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomInt, randomUUID } = require('node:crypto');
-const { createQuery } = require('./market');
+const { createLocalQuery } = require('./market');
 const { formatAssistant, help } = require('./format');
 const { riskSummary, resumeBlock } = require('../risk');
 const local = 'http://127.0.0.1:8768';
@@ -72,7 +72,7 @@ async function chat(session, question) {
   return formatAssistant(await response.json());
 }
 
-function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createQuery(), ask = chat } = {}) {
+function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createLocalQuery(), ask = chat } = {}) {
   const session = randomUUID();
   const seen = new Map();
   let pending, invite, pairing;

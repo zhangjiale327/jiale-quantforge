@@ -7,6 +7,8 @@ const { initialState, scan, restoreState, startState, scalpDefaults } = require(
 const { riskDefaults, resumeBlock } = require('./risk.js');
 const { makeChannels, notificationText } = require('./notify.js');
 const { createAiService } = require('./ai.js');
+const { marketRequest } = require('./market-service');
+const { shared } = require('../market-cache');
 const { createAssistant } = require('./assistant.js');
 
 const root = path.resolve(__dirname, '..');
@@ -35,7 +37,7 @@ const host = '127.0.0.1:' + port;
 const origin = 'http://' + host;
 const staticFiles = new Set([
   'market.html', 'market-data.js', 'market-ui.js', 'market.css',
-  'index.html', 'app.js', 'binance.js', 'engine.js', 'styles.css',
+  'index.html', 'app.js', 'market-cache.js', 'binance.js', 'engine.js', 'styles.css',
   'robot.html', 'robot-ui.js', 'robot.css', 'studio.js', 'market-picker.js',
   'strategies/rules.js', 'strategies/sma.js', 'strategies/breakout.js', 'strategies/hold.js'
 ]);
@@ -119,6 +121,7 @@ async function handle(request, response) {
   if (request.headers.host !== host) return json(response, 403, { error: '请通过本机服务地址访问。' });
   const pathname = request.url.split('?')[0];
   if (request.method === 'GET') {
+    if (pathname === '/api/market/cache') return json(response, 200, shared.stats());
     if (pathname === '/api/robot') return json(response, 200, status());
     if (pathname === '/api/robot/context') {
       const { running, settings, lastScan, positions, errors, events, risk } = state;
@@ -145,6 +148,14 @@ async function handle(request, response) {
       size += chunk.length;
       if (size > 16384) return json(response, 413, { error: '配置过长。' });
       buffers.push(chunk);
+    }
+    if (pathname === '/api/market') {
+      const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      const controller = new AbortController();
+      response.once('close', () => controller.abort());
+      const result = await marketRequest(data, controller.signal);
+      if (!response.destroyed) json(response, 200, result);
+      return;
     }
     if (pathname === '/api/assistant') {
       const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));

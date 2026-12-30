@@ -1,5 +1,6 @@
 'use strict';
 
+const { shared, ttl } = require('../market-cache');
 const { run } = require('../engine');
 const { load, listMarkets } = require('../binance');
 const { createQuery } = require('./qq/market');
@@ -155,19 +156,22 @@ function portfolio(plan, state, now) {
 }
 
 async function ranking(rising) {
-  const signal = AbortSignal.timeout(15000);
-  const [markets, response] = await Promise.all([
-    listMarkets('perpetual', signal),
-    fetch('https://fapi.binance.com/fapi/v1/ticker/24hr', { redirect: 'error', signal })
-  ]);
-  if (!response.ok) throw new Error('币安行情不可用');
-  const allowed = new Set(markets.map(item => item.symbol));
-  const quotes = (await response.json()).filter(item => allowed.has(item.symbol) &&
-    item.priceChangePercent != null && String(item.priceChangePercent).trim() && Number.isFinite(+item.priceChangePercent) &&
-    Number.isFinite(+item.lastPrice) && +item.lastPrice > 0 && +item.openTime > 0 && Number.isFinite(+item.closeTime) &&
-    +item.closeTime - item.openTime >= day - 60000);
+  const url = 'https://fapi.binance.com/fapi/v1/ticker/24hr';
+  const quotes = await shared.get(url, ttl.quote, async signal => {
+    const [markets, response] = await Promise.all([
+      listMarkets('perpetual', signal),
+      fetch(url, { redirect: 'error', signal, cache: 'no-store' })
+    ]);
+    if (!response.ok) throw new Error('币安行情不可用');
+    const allowed = new Set(markets.map(item => item.symbol));
+    const valid = (await response.json()).filter(item => allowed.has(item.symbol) &&
+      item.priceChangePercent != null && String(item.priceChangePercent).trim() && Number.isFinite(+item.priceChangePercent) &&
+      Number.isFinite(+item.lastPrice) && +item.lastPrice > 0 && +item.openTime > 0 && Number.isFinite(+item.closeTime) &&
+      +item.closeTime - item.openTime >= day - 60000);
+    if (!valid.length) throw new Error('没有可用报价');
+    return valid;
+  }, { signal: AbortSignal.timeout(15000) });
   const top = quotes.sort((a, b) => (rising ? -1 : 1) * (a.priceChangePercent - b.priceChangePercent)).slice(0, 5);
-  if (!top.length) throw new Error('没有可用报价');
   return ['币安 USDT 永续 · 按 24 小时涨跌幅' + (rising ? '降序' : '升序') + ' · ' + stamp(+top[0].closeTime),
     ...top.map(item => item.symbol + ' ' + fixed(+item.priceChangePercent) + '% · ' + Number(item.lastPrice) + ' USDT'),
     '仅对比价格，未按成交量或流动性筛选。'];

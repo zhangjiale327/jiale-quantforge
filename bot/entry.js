@@ -1,5 +1,6 @@
 'use strict';
 
+const { shared, ttl } = require('../market-cache');
 const { listMarkets } = require('../binance');
 const { imbalance } = require('../market-data');
 
@@ -8,22 +9,20 @@ const minute = 60000;
 const stamp = time => new Date(time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const positive = n => Number.isFinite(n) && n > 0;
 
-// Cache contract rules only. Prices and candles always come from the requested symbol.
-let catalog;
 async function loadInputs(pair, now) {
   const until = Math.floor(now / hour) * hour;
   const url = new URL('https://fapi.binance.com/fapi/v1/klines');
   url.search = new URLSearchParams({ symbol: pair, interval: '1h', limit: 60, endTime: until - 1 });
-  if (!catalog || now >= catalog.expires) {
-    const pending = listMarkets('perpetual', AbortSignal.timeout(9500));
-    catalog = { pending, expires: now + 5 * minute };
-    pending.catch(() => { if (catalog?.pending === pending) catalog = null; });
-  }
-  const [markets, response] = await Promise.all([
-    catalog.pending, fetch(url, { signal: AbortSignal.timeout(9500), redirect: 'error' })
+  const signal = AbortSignal.timeout(9500);
+  const [markets, rows] = await Promise.all([
+    listMarkets('perpetual', signal),
+    shared.get(url.href, ttl.history, async upstream => {
+      const response = await fetch(url, { signal: upstream, redirect: 'error', cache: 'no-store' });
+      if (!response.ok) throw new Error('无小时行情');
+      return response.json();
+    }, { signal, cacheable: data => hourlyStats(data, until) !== null })
   ]);
-  if (!response.ok) throw new Error('无小时行情');
-  return { tickSize: markets.find(item => item.symbol === pair)?.tickSize, rows: await response.json() };
+  return { tickSize: markets.find(item => item.symbol === pair)?.tickSize, rows };
 }
 
 function hourlyStats(rows, until) {

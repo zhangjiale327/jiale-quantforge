@@ -1,6 +1,12 @@
 'use strict';
 
 const BinanceMarket = (() => {
+  // An older local server may still be serving the new HTML before it restarts.
+  const cache = typeof module !== 'undefined' ? require('./market-cache') :
+    typeof MarketCache !== 'undefined' ? MarketCache : {
+      ttl: {}, shared: { get: (_key, _ttl, load, { signal }) => load(signal) }
+    };
+  const { shared, ttl } = cache;
   const spotEndpoint = 'https://data-api.binance.vision/api/v3/';
   const futuresEndpoint = 'https://fapi.binance.com/fapi/v1/';
   const hour = 3600000;
@@ -28,7 +34,7 @@ const BinanceMarket = (() => {
     url.search = new URLSearchParams(params);
     let response;
     try {
-      response = await fetch(url, { signal });
+      response = await fetch(url, { signal, cache: 'no-store', redirect: 'error' });
     } catch (error) {
       if (signal?.aborted) throw error;
       throw new Error('无法连接币安公开行情接口，请检查网络后重试。');
@@ -46,12 +52,28 @@ const BinanceMarket = (() => {
     return response.json();
   }
 
+  function exchangeInfo(url, load, signal, cache = shared) {
+    return cache.get(url.href, ttl.catalog, async upstream => {
+      const info = await load(upstream);
+      if (!Array.isArray(info?.symbols) || !info.symbols.length ||
+          info.symbols.some(item => typeof item?.symbol !== 'string' || !item.symbol || !(item.status || item.contractStatus))) {
+        throw new Error('币安返回的市场目录格式有误。');
+      }
+      return info;
+    }, { signal });
+  }
+
+  function catalog(endpoint, signal, params = {}) {
+    const url = new URL('exchangeInfo', endpoint);
+    url.search = new URLSearchParams(params);
+    return exchangeInfo(url, upstream => get(endpoint, 'exchangeInfo', params, upstream), signal);
+  }
+
   async function listMarkets(market, signal) {
     if (!['spot', 'perpetual'].includes(market)) throw new Error('请选择币安市场。');
     const perpetual = market === 'perpetual';
     const endpoint = perpetual ? futuresEndpoint : spotEndpoint;
-    const info = await get(endpoint, 'exchangeInfo', {}, signal);
-    if (!Array.isArray(info.symbols)) throw new Error('币安返回的市场目录格式有误。');
+    const info = await catalog(endpoint, signal);
     return info.symbols.filter(item => item.status === 'TRADING' && (perpetual
       ? item.contractType === 'PERPETUAL' && item.marginAsset === 'USDT' && item.quoteAsset === 'USDT'
       : item.isSpotTradingAllowed === true))
@@ -172,8 +194,7 @@ const BinanceMarket = (() => {
     if (endTime - startTime >= maxDays * day) throw new Error('一次最多获取约 5 年日线。');
 
     const endpoint = perpetual ? futuresEndpoint : spotEndpoint;
-    const request = (path, params) => get(endpoint, path, params, signal);
-    const info = await request('exchangeInfo', perpetual ? {} : { symbol: pair });
+    const info = await catalog(endpoint, signal, perpetual ? {} : { symbol: pair });
     const product = info.symbols?.find(item => item.symbol === pair);
     if (perpetual) {
       if (product?.contractType !== 'PERPETUAL' || product.marginAsset !== 'USDT' || product.quoteAsset !== 'USDT') {
@@ -184,6 +205,18 @@ const BinanceMarket = (() => {
     }
     const { lot: quantityStep, minQty, minNotional } = tradingRules(product, perpetual);
 
+    const key = ['binance', market, pair, '1d', start, end, product.onboardDate].join(':');
+    const history = await shared.get(key, ttl.history, upstream => {
+      const request = (path, params) => get(endpoint, path, params, upstream);
+      return loadHistory(request, pair, start, end, startTime, endTime, perpetual, product.onboardDate);
+    }, { signal });
+    return {
+      market, ...history, quantityStep, minQty, minNotional,
+      symbol: pair, base: product.baseAsset, quote: product.quoteAsset
+    };
+  }
+
+  async function loadHistory(request, pair, start, end, startTime, endTime, perpetual, onboardDate) {
     const until = endTime + day;
     const bars = await dailyBars(request, 'klines', pair, startTime - warmupDays * day, until);
     const first = bars.findIndex(bar => bar.date >= start);
@@ -196,7 +229,7 @@ const BinanceMarket = (() => {
       const from = Date.parse(bars[first].date);
       const [marks, funding] = await Promise.all([
         dailyBars(request, 'markPriceKlines', pair, from, until),
-        fundingHistory(request, pair, from, until, product.onboardDate)
+        fundingHistory(request, pair, from, until, onboardDate)
       ]);
       if (marks.length !== bars.length - first) throw new Error('币安标记价格未覆盖回测区间。');
       fundingPriceFallbacks = funding.fundingPriceFallbacks;
@@ -210,22 +243,15 @@ const BinanceMarket = (() => {
         bars[index].funding.push(event);
       }
     }
-    return {
-      market, bars, start: bars[first].date, warmup: first, quantityStep, minQty, minNotional,
-      symbol: pair, base: product.baseAsset, quote: product.quoteAsset, fundingPriceFallbacks
-    };
+    return { bars, start: bars[first].date, warmup: first, fundingPriceFallbacks };
   }
 
-  // 交易规则按小时刷新，日线仅在 UTC 日线收盘后更新。
-  let futuresInfo;
-  let refreshAfter = 0;
+  // Only contract metadata is shared with research. Every risk scan gets fresh
+  // server time, candles, execution prices, mark prices and funding settlements.
   async function futuresFeed(signal) {
     const request = (path, params = {}) => get(futuresEndpoint, path, params, signal);
     const { serverTime: now } = await request('time');
-    if (!futuresInfo || now >= refreshAfter) {
-      futuresInfo = await request('exchangeInfo');
-      refreshAfter = now + hour;
-    }
+    const futuresInfo = await catalog(futuresEndpoint, signal);
     if (!Number.isSafeInteger(now) || Math.abs(now - Date.now()) > 90000) {
       throw new Error('本机时间与币安时间偏差过大，请校对系统时间。');
     }
@@ -281,7 +307,7 @@ const BinanceMarket = (() => {
     return snapshot;
   }
 
-  return { load, lastClosedDay, futuresFeed, listMarkets };
+  return { load, lastClosedDay, futuresFeed, listMarkets, exchangeInfo, cache };
 })();
 
 if (typeof module !== 'undefined') module.exports = BinanceMarket;

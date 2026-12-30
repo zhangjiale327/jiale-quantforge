@@ -1,6 +1,7 @@
 'use strict';
 
 const intel = require('../../market-data');
+const { create, ttl } = require('../../market-cache');
 const { loadInputs, calculateEntry, entryText } = require('../entry');
 const stamp = value => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const amount = n => n.toLocaleString('en-US', { maximumSignificantDigits: 6 });
@@ -65,29 +66,39 @@ function walletText(snapshot, pair, mode, previous) {
 }
 
 function createQuery(api = intel, now = Date.now, inputs = loadInputs) {
-  let snapshot, previous, sampledAt, cache;
+  // MarketIntel handles its own TTL per endpoint. Only wrap alternate providers.
+  const cache = api === intel ? null : create({ now });
+  let snapshot, previous;
   return async function query(input, mode, { structured = false } = {}) {
     const pair = intel.symbol(input);
     if (['多空比', '挂单', '市场分析'].includes(mode)) {
-      const cached = cache?.data.pair === pair && now() - cache.time < 30000;
       const analysis = mode === '市场分析';
       const [data, hourly] = await Promise.all([
-        cached ? cache.data : api.binance(pair),
+        cache ? cache.get(pair, ttl.quote, () => api.binance(pair), {
+          cacheable: data => !Object.keys(data.errors || {}).length
+        }) : api.binance(pair),
         analysis ? inputs(pair, now()).catch(() => null) : null
       ]);
-      if (!cached) cache = { data, time: now() };
       const facts = exchangeText(data, mode);
       if (!analysis) return facts;
       const setup = calculateEntry(data, hourly, now());
       return structured ? { facts, setup } : entryText(setup) + '\n' + facts;
     }
-    if (!snapshot || now() - sampledAt >= 60000) {
-      if (snapshot?.wallets.length) previous = snapshot;
-      snapshot = await api.sample();
-      sampledAt = now();
+    const latest = cache ? await cache.get('wallets', ttl.wallets, () => api.sample(), {
+      cacheable: result => result.wallets.length > 0 && !result.limited
+    }) : await api.sample();
+    if (latest.wallets.length && (!snapshot || (latest.sampledAt ?? latest.time) !== (snapshot.sampledAt ?? snapshot.time))) {
+      previous = snapshot;
+      snapshot = latest;
     }
-    return walletText(snapshot, pair, mode, previous);
+    return walletText(latest, pair, mode, previous);
   };
 }
 
-module.exports = { createQuery };
+function createLocalQuery() {
+  const direct = createQuery();
+  return (input, mode) => intel.viaLocal({ type: 'query', pair: intel.symbol(input), mode },
+    () => direct(input, mode, { structured: true }));
+}
+
+module.exports = { createQuery, createLocalQuery };

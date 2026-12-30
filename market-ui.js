@@ -254,20 +254,24 @@
     renderWallets();
     if (!fetching && (!snapshot || Date.now() - lastSample >= (force ? 10000 : 45000))) {
       const selected = list;
-      fetching = api.sample(list).then(result => {
+      const direct = () => api.sample(selected, undefined, { force });
+      const sampling = selected === api.defaults ? api.viaLocal({ type: 'sample', force }, direct) : direct();
+      fetching = sampling.then(result => {
         if (selected !== list) return;
         snapshot = result;
-        lastSample = Date.now();
-        if (result.time) {
+        lastSample = result.sampledAt;
+        if (result.time && result.sampledAt !== history.at(-1)?.sampledAt) {
           history.push(result);
           if (history.length > 30) history.shift();
         }
-        fetching = null;
         renderWallets();
-      });
+      }).finally(() => { if (selected === list) fetching = null; });
     }
     try {
-      await Promise.all([fetching, api.binance(pair, request.signal).then(data => {
+      const selected = pair;
+      const market = api.viaLocal({ type: 'binance', pair: selected, force },
+        () => api.binance(selected, request.signal, { force }), request.signal);
+      await Promise.all([fetching, market.then(data => {
         if (controller !== request) return;
         current = data;
         renderMarket();
