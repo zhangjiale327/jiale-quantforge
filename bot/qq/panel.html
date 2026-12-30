@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QQ 机器人 · QuantForge</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>QuantForge</strong></div>
+    <a class="robot-link" href="http://127.0.0.1:8768/">模拟盘控制台 →</a>
+  </header>
+  <main>
+    <div class="page-heading"><div><h1>QQ 机器人</h1><p>用手机 QQ 管理这台电脑上的合约模拟盘</p></div></div>
+    <div class="columns">
+      <section class="panel">
+        <h2>腾讯官方连接</h2>
+        <p id="status" role="status">正在检查连接…</p>
+        <img hidden id="qr" alt="请用本人手机 QQ 扫描此二维码">
+        <p hidden id="pin"></p>
+        <p id="tip"></p>
+        <p class="negative" id="error" role="alert"></p>
+        <button class="button primary" id="connect" hidden>获取绑定二维码</button>
+        <button class="button secondary" id="cancel" hidden>取消扫码</button>
+        <button class="button secondary" id="retry" hidden>重新连接</button>
+        <button class="text-button" id="disconnect" hidden>断开并删除本机绑定</button>
+        <a id="create" href="https://q.qq.com/#/apps" rel="noreferrer" target="_blank">还没有机器人？去 QQ 开放平台创建 ↗</a>
+      </section>
+      <section class="panel">
+        <h2>绑定后，先私聊发送「状态」</h2>
+        <dl>
+          <dt>状态 · 策略</dt><dd>查看运行状态、扫描时间和策略参数。</dd>
+          <dt>持仓 · 收益 · 行情</dt><dd>查看各币种最近一次扫描的模拟快照。</dd>
+          <dt>暂停模拟盘 · 恢复模拟盘</dt><dd>两分钟内在原会话回复确认码，或发送「取消」。暂停会停止扫描，保留模拟仓位。</dd>
+          <dt>绑定群 · 解绑群</dt><dd>私聊获取一次性口令，在群里 @机器人 发送口令。只在信任的群中操作，回复对全群可见。</dd>
+        </dl>
+        <p id="group"></p>
+      </section>
+    </div>
+    <p class="note">关闭页面不会断开连接。请保持电脑唤醒，并让模拟盘和 QQ 服务持续运行。仅操作虚拟资金。</p>
+  </main>
+</body>
+</html>

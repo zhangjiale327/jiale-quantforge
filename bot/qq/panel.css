@@ -1,0 +1,22 @@
+main { max-width: 900px; padding-top: clamp(28px, 7vh, 72px); }
+.columns { display: grid; grid-template-columns: 1fr 1.2fr; gap: 18px; }
+.panel { padding: clamp(18px, 3vw, 26px); }
+.panel p, dd, .note { color: var(--muted); line-height: 1.7; }
+.note, #group { font-size: 13px; }
+.note, .panel p, button, #create { margin-top: 16px; }
+a { color: var(--accent); text-decoration: none; }
+#create { display: block; font-size: 13px; }
+#status, #pin, dt { color: var(--accent); font-weight: 600; }
+#pin { font-family: var(--mono); }
+#qr { width: min(100%, 270px); margin: 18px auto; display: block; image-rendering: pixelated; }
+#error { color: var(--negative); }
+#error:empty { display: none; }
+#disconnect { display: block; }
+dl { margin: 2px 0 0; }
+dt { margin-top: 17px; }
+dd { margin: 3px 0 0; font-size: 13px; }
+#group { padding-top: 12px; border-top: 1px solid var(--line); }
+@media (max-width: 680px) {
+  .columns { grid-template-columns: 1fr; }
+  main { padding: 24px 14px; }
+}

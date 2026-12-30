@@ -1,0 +1,12 @@
+{
+  "name": "jiale-quantforge-qq",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test ../../tests/qq*.test.js"
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-connector": "1.2.0",
+    "qrcode-generator": "2.0.4"
+  }
+}
