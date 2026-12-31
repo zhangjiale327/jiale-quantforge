@@ -12,6 +12,7 @@ const { marketRequest } = require('./market-service');
 const { shared } = require('../market-cache');
 const { readImage, recognize, maxBytes } = require('./position-image');
 const { review } = require('./position-review');
+const { readCard } = require('./position-vision');
 const { createAssistant } = require('./assistant.js');
 
 const root = path.resolve(__dirname, '..');
@@ -156,14 +157,17 @@ async function handle(request, response) {
     }
   }
   if (request.method === 'POST') {
-    const image = pathname === '/api/position/recognize';
+    const qqImage = pathname === '/api/position/qq-card';
+    const image = qqImage || pathname === '/api/position/recognize';
     const allowed = image ? ['image/png', 'image/jpeg'] : ['application/json'];
     if (request.headers.origin !== origin || !allowed.includes(request.headers['content-type'])) {
       return json(response, 403, { error: '仅支持本机控制台操作。' });
     }
     if (image) {
       if (Number(request.headers['content-length']) > maxBytes) return json(response, 413, { error: '图片不能超过 8 MB。' });
-      return json(response, 200, await recognize(await readImage(request)));
+      const useVision = qqImage && process.env.QF_QQ_POSITION_VISION === 'true' && ai.config.enabled;
+      const identify = useVision ? card => readCard(ai, card) : undefined;
+      return json(response, 200, await recognize(await readImage(request), identify));
     }
     const buffers = [];
     let size = 0;

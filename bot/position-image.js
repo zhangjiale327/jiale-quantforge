@@ -1,5 +1,6 @@
 'use strict';
 
+const { mergeCard } = require('./position-vision');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const maxBytes = 8 * 1024 * 1024;
@@ -139,30 +140,68 @@ function parsePosition(lines) {
   return data;
 }
 
+// Bound the crop to the contract heading and the three aligned price columns.
+// Do not send full images, unrelated charts, multiple cards or account headers.
+function cardBounds(lines) {
+  const boxes = positionArea(lines.map(b => ({ ...b, text: b.text.normalize('NFKC').trim() })));
+  const columns = priceColumns(boxes);
+  if (!columns) return;
+  const { entry, mark } = columns;
+  const liq = boxes.find(b => liquidationLabel.test(b.text));
+  const heading = boxes.filter(b => contracts(b.text).length && b.y < entry.y &&
+    b.y > entry.y - 15 * entry.h && Math.abs(b.x - entry.x) < entry.w / 2)
+    .sort((a, b) => b.y - a.y)[0];
+  if (!heading || heading.y > entry.y - 2 * entry.h) return;
+  const span = liq.x + liq.w - entry.x;
+  if (span < 0.15 || mark.x - entry.x < span * 0.15 || liq.x - mark.x < span * 0.15) return;
+  const x = Math.max(0, Math.min(heading.x, entry.x) - 0.055 * span);
+  const y = Math.max(0, heading.y - 0.9 * heading.h);
+  const right = Math.min(1, liq.x + liq.w + 0.04 * span);
+  const bottom = Math.min(1, entry.y + 4 * entry.h);
+  if (bottom - y > 0.7 || (right - x) * (bottom - y) > 0.6) return;
+  if (lines.some(b => b.y >= y && b.y <= bottom && b.x < right && b.x + b.w > x &&
+      /UID|余额|可用|账号|二维码|密钥|密码|验证码|地址|balance|@|https?:|(?:\d[ -]?){12}/i.test(b.text))) return;
+  return [x, y, right - x, bottom - y];
+}
+
+function runVision(bytes, crop) {
+  return new Promise((resolve, reject) => {
+    const args = [path.join(__dirname, 'position-ocr.swift'), ...(crop || []).map(String)];
+    const child = spawn('/usr/bin/swift', args, {
+      stdio: ['pipe', 'pipe', 'ignore'], env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME }, timeout: 45000
+    });
+    const chunks = [];
+    const fail = () => reject(new Error('无法识别截图，请确认已安装 Swift 或手动填写。'));
+    child.on('error', fail);
+    child.stdin.on('error', () => {});
+    child.stdout.on('data', chunk => chunks.push(chunk));
+    child.on('close', code => {
+      if (code !== 0) return fail();
+      const output = Buffer.concat(chunks);
+      if (crop) return output.length <= maxBytes && output.subarray(0, png.length).equals(png) ? resolve(output) : fail();
+      try { resolve(JSON.parse(output)); } catch { fail(); }
+    });
+    child.stdin.end(bytes);
+  });
+}
+
 let busy = false;
-async function recognize(bytes) {
+async function recognize(bytes, readCard) {
   if (process.platform !== 'darwin') throw new Error('本机识别需要 macOS 和 Swift，请手动填写仓位。');
   if (busy) throw new Error('正在识别另一张截图，请稍后重试。');
   busy = true;
+  let local, crop;
   try {
-    const lines = await new Promise((resolve, reject) => {
-      const child = spawn('/usr/bin/swift', [path.join(__dirname, 'position-ocr.swift')], {
-        stdio: ['pipe', 'pipe', 'ignore'], env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME }, timeout: 45000
-      });
-      let output = '';
-      const fail = () => reject(new Error('无法识别截图，请确认已安装 Swift 或手动填写。'));
-      child.on('error', fail);
-      child.stdin.on('error', () => {});
-      child.stdout.on('data', chunk => { output += chunk; });
-      child.stdout.setEncoding('utf8');
-      child.on('close', code => {
-        if (code !== 0) return fail();
-        try { resolve(JSON.parse(output)); } catch { fail(); }
-      });
-      child.stdin.end(bytes);
-    });
-    return parsePosition(lines);
+    const lines = await runVision(bytes);
+    local = parsePosition(lines);
+    if (!readCard) return local;
+    const bounds = cardBounds(lines);
+    if (!bounds) return { ...local, visionSkipped: true };
+    try { crop = await runVision(bytes, bounds); }
+    catch { return { ...local, visionSkipped: true }; }
   } finally { busy = false; }
+  try { return mergeCard(local, await readCard(crop)); }
+  catch { return { ...local, visionSkipped: true }; }
 }
 
-module.exports = { readImage, parsePosition, recognize, maxBytes };
+module.exports = { readImage, parsePosition, recognize, maxBytes, cardBounds };

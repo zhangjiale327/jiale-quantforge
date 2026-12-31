@@ -217,7 +217,7 @@ function minimalEnv() {
 
 function createCliProvider(config) {
   let probed;
-  return async function analyze(job, { prompt, parse } = {}) {
+  return async function analyze(job, { prompt, parse, image } = {}) {
     if (!path.isAbsolute(config.cliPath)) throw new Error('请将 QF_AI_CLI_PATH 设为 Cursor CLI 的绝对路径。');
     if (!config.model) throw new Error('请填写个人 CLI 实际可用的 QF_AI_MODEL。');
     const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'qf-ai-'));
@@ -230,6 +230,10 @@ function createCliProvider(config) {
       }
       if (!probed.ok) throw new Error('本机 CLI 缺少安全调用所需参数：' + probed.missing.join('、') + '。');
       if (prompt && !probed.sandbox) throw new Error('对话需要 CLI 支持 --sandbox。');
+      if (image) {
+        if (!prompt || !Buffer.isBuffer(image)) throw new Error('持仓卡片无效');
+        fs.writeFileSync(path.join(workdir, 'position.png'), image, { mode: 0o600, flag: 'wx' });
+      }
       const stdout = await runCommand(config.cliPath, [
         probed.printFlag, '--mode', 'ask', '--trust', ...(prompt ? ['--sandbox', 'enabled'] : []),
         '--model', config.model, '--output-format', 'json', prompt || promptFor(job)
@@ -306,7 +310,7 @@ function createAiService(options = {}) {
   }
 
   let answering = false;
-  async function ask(prompt, parse) {
+  async function ask(prompt, parse, image) {
     if (!config.enabled || config.provider !== 'cursor-cli' || !provider) {
       throw new Error('未启用真实模型');
     }
@@ -314,7 +318,7 @@ function createAiService(options = {}) {
     if (!debit()) throw new Error('今日模型调用已达上限');
     answering = true;
     try {
-      return await provider(null, { prompt, parse });
+      return await provider(null, { prompt, parse, image });
     } catch {
       throw new Error('模型超时或响应无效，请检查 Cursor 登录状态与模型配置');
     } finally {

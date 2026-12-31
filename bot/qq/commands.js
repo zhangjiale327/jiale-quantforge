@@ -198,7 +198,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     let text;
     try {
       if (hasFiles) {
-        text = await holdings.image(data.attachments, group, sender);
+        text = await holdings.image(data.attachments, group, sender, data.content);
       } else if (pair) {
         update({ owner: sender });
         text = '已绑定本人。发送「状态」查看模拟盘。';

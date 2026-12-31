@@ -152,7 +152,7 @@ function analyze(input, market, now) {
     '北京时间 ' + timestamp(time) + ' · ' + timestamp(expiresAt) + ' 到期',
     '单仓分析未计手续费和资金费。未连接账户，未下单。'
   ].join('\n');
-  return { title, detail, status, symbol, expiresAt, change, distance, low, high };
+  return { title, detail, status, symbol, expiresAt, change, distance, low, high, mark, advice };
 }
 
 async function review(input, { now = Date.now, load = fetchMarket } = {}) {
