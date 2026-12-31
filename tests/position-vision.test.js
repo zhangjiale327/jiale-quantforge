@@ -45,6 +45,16 @@ test('看图使用固定提示，验证字段，忽略额外指令，冲突留�
   assert.equal(mergeCard(data, { ...card, takeProfit: 120 }).snapshot.takeProfit, undefined);
 });
 
+test('模型超时后仍能根据本机交叉核对的空单估算反弹影响，提示核对推断方向', async () => {
+  const session = createPositionReview({ now: Date.now, read: async () => 'image',
+    identify: async () => ({ ...data, snapshot, sideInferred: true, visionSkipped: true }),
+    analyze: async () => report });
+  assert.match(await session.image(image, null, 'owner'), /模型未复核.*推算[\s\S]*当前约 \+40.00 USDT/);
+  assert.match(await session.command('反弹到95呢', null, 'owner'), /盈亏 \+25.00 USDT/);
+  session.clear();
+  assert.equal(mergeCard({ ...data, snapshot }, { ...input, mark: 85 }).snapshot, undefined);
+});
+
 test('价格情景按仓位方向与原图数量计算，不再次乘杠杆，强平后不外推', () => {
   const text = impact(data, report, snapshot, '如果反弹到 95 呢');
   assert.match(text, /当前约 \+40.00 USDT/);

@@ -65,6 +65,14 @@ test('只读持仓卡片，隔离上方下单面板、保证金、委托数和�
   assert.equal(parsePosition([{ text: 'O/USDT 永续' }]).symbol, 'OUSDT');
 });
 
+test('模型不可用时本机核对图中浮盈和标记价，冲突或缺少数据不估算', () => {
+  const read = params => parsePosition(tradingScreen(params), { snapshot: true });
+  assert.deepEqual(read({}).snapshot, { mark: 0.1425, pnl: 5.18, mode: 'cross' });
+  assert.equal(read({ pnl: '-5.18' }).snapshot, undefined);
+  assert.equal(read({ badge: '多' }).snapshot, undefined);
+  assert.equal(read({ mark: '' }).snapshot, undefined);
+});
+
 test('方向标识模糊时交叉核对盈亏和强平价，缺失或矛盾时不猜', () => {
   for (const item of [{ pnl: '-2' }, { pnl: '+0.00' }, { pnl: '' }, { mark: '' }, { liquidation: '' },
     { liquidation: '0.1' }, { mark: '0.1674' }, { mark: '0.230200' }]) {

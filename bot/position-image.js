@@ -94,7 +94,7 @@ function priceColumns(boxes) {
   return { entry, mark };
 }
 
-function parsePosition(lines) {
+function parsePosition(lines, { snapshot = false } = {}) {
   const boxes = positionArea(lines.map(box => ({ ...box, text: box.text.normalize('NFKC').trim() })));
   const text = boxes.map(b => b.text).join('\n');
   const symbols = boxes.flatMap(b => contracts(b.text));
@@ -123,7 +123,7 @@ function parsePosition(lines) {
     entry, liquidation, leverage: leverage > 0 && leverage <= 125 ? leverage : null
   };
   // A blurred side badge needs two agreeing signals. Never use the order buttons or profit alone.
-  if (columns && !long && !short && entry && liquidation) {
+  if (columns && !(long && short) && entry && liquidation) {
     const mark = cell(boxes, columns.mark, markLabel, true);
     const pnl = boxes.filter(b => b.y < columns.entry.y && b.y > columns.entry.y - 7 * columns.entry.h &&
       Math.abs(b.x - columns.entry.x) < columns.entry.w / 2 && /^[+\-−]/.test(b.text) && numberIn(b.text.slice(1)));
@@ -131,9 +131,17 @@ function parsePosition(lines) {
       const gain = pnl[0].text.startsWith('+');
       const isLong = mark > liquidation;
       const longFromPnl = gain ? mark > entry : mark < entry;
-      if (longFromPnl === isLong) {
-        data.side = isLong ? 'long' : 'short';
-        data.sideInferred = true;
+      const direction = isLong ? 'long' : 'short';
+      if (longFromPnl === isLong && (!data.side || data.side === direction)) {
+        if (!data.side) {
+          data.side = direction;
+          data.sideInferred = true;
+        }
+        if (snapshot) {
+          const amount = numberIn(pnl[0].text.slice(1));
+          const mode = /全仓|cross/i.test(text) ? 'cross' : /逐仓|isolated/i.test(text) ? 'isolated' : null;
+          data.snapshot = { mark, pnl: gain ? amount : -amount, mode };
+        }
       }
     }
   }
@@ -193,7 +201,7 @@ async function recognize(bytes, readCard) {
   let local, crop;
   try {
     const lines = await runVision(bytes);
-    local = parsePosition(lines);
+    local = parsePosition(lines, { snapshot: Boolean(readCard) });
     if (!readCard) return local;
     const bounds = cardBounds(lines);
     if (!bounds) return { ...local, visionSkipped: true };

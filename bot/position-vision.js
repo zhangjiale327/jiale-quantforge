@@ -41,7 +41,12 @@ function mergeCard(local, card) {
       (card.pnl && sign * (card.mark - entry) * card.pnl < 0)) {
     return { ...result, side: null, conflicts: ['side'] };
   }
-  const snapshot = { mark: card.mark, mode: card.mode, pnl: card.pnl };
+  const prior = local.snapshot;
+  if (prior && (prior.mark !== card.mark || (card.pnl != null && prior.pnl !== card.pnl))) {
+    delete result.snapshot;
+    return result;
+  }
+  const snapshot = { mark: card.mark, mode: card.mode || prior?.mode, pnl: card.pnl ?? prior?.pnl };
   if (sign * (card.takeProfit - card.mark) > 0) snapshot.takeProfit = card.takeProfit;
   if (sign * (card.stopLoss - card.mark) < 0) snapshot.stopLoss = card.stopLoss;
   return { ...result, snapshot };

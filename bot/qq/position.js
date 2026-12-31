@@ -127,10 +127,12 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
       const check = preview(data, key, group);
       const item = sessions.get(key);
       if (item?.data) {
-        // Only auto-analyze a corroborated private card. Never treat an attachment caption as a command.
-        if (data.vision && !group && !data.sideInferred) {
+        // Only private, corroborated cards qualify. Never treat an attachment caption as a command.
+        if (!group && ((data.vision && !data.sideInferred) || data.snapshot)) {
           const report = await assess(key, item, String(caption || '').slice(0, 300));
-          return report + '\n🔎 按识图结果初步分析，请核对数字。可直接回复「开仓价 …」更正。';
+          const warning = data.sideInferred ? '方向由图中价格和盈亏推算，请重点核对多空。' : '请核对方向和价格。';
+          return (data.visionSkipped ? '🔎 本机识别，模型未复核。' : '🔎 识图初步分析。') + warning +
+            '\n' + report + '\n可直接回复「开仓价 …」更正。';
         }
         return check + (data.visionSkipped ? '\n本次使用本机识别，未取得模型复核。' : '');
       }
