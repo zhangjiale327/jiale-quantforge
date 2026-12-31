@@ -173,9 +173,9 @@ function qq() {
 }
 const photo = { attachments: [{ content_type: 'image/jpeg', url: 'https://gchat.qpic.cn/x' }], message_type: 7 };
 
-test('QQ 识图限绑定本人私聊，不执行附言，不调用模型与模拟盘，确认一次后删除', async () => {
+test('QQ 识图拒绝未绑定用户和群，不执行附言，不调用模型与模拟盘，确认一次后删除', async () => {
   const { send, seen } = qq();
-  for (const options of [{ sender: 'other' }, { group: 'group' }, { timestamp: new Date(0).toISOString() }]) {
+  for (const options of [{ sender: 'other' }, { group: 'other' }, { timestamp: new Date(0).toISOString() }]) {
     assert.equal(await send(undefined, { ...photo, ...options }), undefined);
   }
   assert.deepEqual(seen, []);

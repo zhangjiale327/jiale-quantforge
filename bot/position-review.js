@@ -62,8 +62,7 @@ async function fetchMarket(symbol, time, request = fetch) {
   };
 }
 
-function analyze(input, market, now) {
-  const { symbol, side, entry, leverage, liquidation } = position(input);
+function technical(symbol, market, now) {
   const { mark, frames, time, end } = market;
   const expiresAt = Math.min(time + 90000, end + steps['5m']);
   if (market.symbol !== symbol || !Number.isSafeInteger(time) || time > now + 5000 || now >= expiresAt ||
@@ -71,14 +70,37 @@ function analyze(input, market, now) {
     throw new Error('标记价或 K 线已过期，请重新分析。');
   }
   if (Object.keys(steps).some(key => frames?.[key]?.length !== 30)) throw new Error('K 线不完整，暂缓判断。');
+  const [quick, hourly, slow] = Object.keys(steps).map(key => summarize(frames[key]));
+  // Exclude the latest close so it can confirm a break.
+  const range = frames['5m'].slice(-13, -1);
+  const low = Math.min(...range.map(b => b.low)), high = Math.max(...range.map(b => b.high));
+  return { quick, hourly, slow, low, high, expiresAt };
+}
+
+const trend = frame => ({ '1': '偏多', '0': '走平', '-1': '偏空' })[frame.trend];
+
+async function chartSummary(symbol, { now = Date.now, load = fetchMarket } = {}) {
+  const market = await load(symbol, now());
+  const { quick, hourly, slow, low, high, expiresAt } = technical(symbol, market, now());
+  const close = quick.last.close;
+  const location = close > high ? '收盘已突破前高' : close < low ? '收盘已跌破前低' : '收盘仍在区间内';
+  return [
+    '币安永续标记价 ' + format(market.mark) + ' USDT',
+    '收盘对比 MA20 · 5 分钟' + trend(quick) + ' / 1 小时' + trend(hourly) + ' / 4 小时' + trend(slow),
+    '前 12 根 5 分钟支撑 / 阻力 ' + format(low) + ' / ' + format(high),
+    '最新 5 分钟收盘 ' + format(close) + '，' + location + '。',
+    '北京时间 ' + timestamp(market.time) + ' · ' + timestamp(expiresAt) + ' 到期'
+  ].join('\n');
+}
+
+function analyze(input, market, now) {
+  const { symbol, side, entry, leverage, liquidation } = position(input);
+  const { mark, time } = market;
+  const { quick, hourly, slow, low, high, expiresAt } = technical(symbol, market, now);
   const sign = side === 'long' ? 1 : -1;
   const distance = liquidation == null ? null : sign * (mark - liquidation) / mark;
   if (distance !== null && distance <= 0) throw new Error('当前标记价已触及或越过所填强平价。请先在交易所核对仓位状态、方向和强平价。');
   const change = sign * (mark / entry - 1);
-  const [quick, hourly, slow] = Object.keys(steps).map(key => summarize(frames[key]));
-  // Use the previous twelve bars so the latest close can confirm a break.
-  const range = frames['5m'].slice(-13, -1);
-  const low = Math.min(...range.map(b => b.low)), high = Math.max(...range.map(b => b.high));
   const defense = sign > 0 ? low : high;
   const breached = sign * (quick.last.close - defense) < 0;
   const crossing = sign * (mark - defense) < 0;
@@ -112,7 +134,6 @@ function analyze(input, market, now) {
     advice = (distance === null ? '未提供强平价，无法判断强平缓冲。' : '趋势和主动成交方向尚未形成一致支持。') +
       '若' + threshold + '，优先评估减仓。';
   }
-  const trend = frame => ({ '1': '偏多', '0': '走平', '-1': '偏空' })[frame.trend];
   const direction = sign > 0 ? '多仓' : '空仓';
   const title = symbol + ' · ' + direction + (leverage ? ' ' + leverage + '×' : '') + ' · ' + status;
   const detail = [
@@ -142,4 +163,4 @@ async function review(input, { now = Date.now, load = fetchMarket } = {}) {
   return analyze(data, market, now());
 }
 
-module.exports = { position, fetchMarket, analyze, review };
+module.exports = { position, fetchMarket, analyze, review, chartSummary };

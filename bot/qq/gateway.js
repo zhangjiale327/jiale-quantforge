@@ -111,7 +111,8 @@ function connect({ appId, appSecret }, onEvent, onStatus, { request = fetch, Soc
               clearTimeout(deadline);
               delay = 2000;
               onStatus('online');
-            } else if (session && (t === 'C2C_MESSAGE_CREATE' || t === 'GROUP_AT_MESSAGE_CREATE')) {
+            } else if (session && (t === 'C2C_MESSAGE_CREATE' || t === 'GROUP_AT_MESSAGE_CREATE' ||
+                t === 'GROUP_MESSAGE_CREATE')) {
               onEvent(t, d, reply).catch(() => {
                 if (socket === ws) onStatus('online', '指令处理或回复失败，请从本机控制台核对状态。');
               });

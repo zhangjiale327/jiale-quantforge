@@ -32,6 +32,13 @@ function parsePosition(lines) {
   const text = boxes.map(b => b.text).join('\n');
   const symbols = [...text.toUpperCase().matchAll(/\b([A-Z0-9]{1,28})[ /_-]*USDT\b/g)]
     .filter(m => /[A-Z]/.test(m[1]) && !['PRICE', 'MARGIN', 'PNL', 'VALUE', 'IN'].includes(m[1])).map(m => m[1] + 'USDT');
+  // A cropped Binance chart can show only VOL(base) and VOL(USDT). Never infer entry from price lines.
+  const volumeLabels = [...text.toUpperCase().matchAll(/\bVOL\s*\(\s*([A-Z0-9]{1,28})\s*\)/g)].map(m => m[1]);
+  if (!symbols.length && volumeLabels.includes('USDT')) {
+    for (const base of volumeLabels) {
+      if (!['USDT', 'USDC', 'USD'].includes(base) && /[A-Z]/.test(base)) symbols.push(base + 'USDT');
+    }
+  }
   const long = /做多|多仓|开多|\blong\b|(?:^|\s)多(?:\s|$)/im.test(text);
   const short = /做空|空仓|开空|\bshort\b|(?:^|\s)空(?:\s|$)/im.test(text);
   const multiples = [...text.matchAll(/(?:^|[^\d.])(\d{1,3})\s*[x×倍](?![a-z0-9])/gim)];

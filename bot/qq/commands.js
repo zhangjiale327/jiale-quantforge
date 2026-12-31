@@ -1,13 +1,19 @@
 'use strict';
 
 const { randomInt, createHmac } = require('node:crypto');
-const { createPositionReview } = require('./position');
+const { createPositionReview, imageRequest } = require('./position');
 const { createLocalQuery } = require('./market');
 const { formatAssistant, help } = require('./format');
 const { riskSummary, resumeBlock } = require('../risk');
 const local = 'http://127.0.0.1:8768';
 const pin = () => String(randomInt(10000000, 100000000));
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+
+function mentionedBot(data, appId) {
+  const content = String(data.content || '');
+  return (Array.isArray(data.mentions) && data.mentions.some(item => item?.is_you === true)) ||
+    (appId && (content.includes('<@' + appId + '>') || content.includes('<@!' + appId + '>')));
+}
 
 async function paper(action = '', settings) {
   const options = { signal: AbortSignal.timeout(5000), redirect: 'error' };
@@ -87,12 +93,13 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
   function update(changes) {
     const next = { ...binding, ...changes };
     save(next);
+    holdings.clear();
     binding = next;
     pending = invite = pairing = null;
   }
 
-  async function execute(command, group, sender) {
-    const resultText = await holdings.command(command, group);
+  async function execute(command, group, sender, reference) {
+    const resultText = await holdings.command(command, group, sender, reference);
     if (resultText) return resultText;
     if (command === '取消') {
       pending = null;
@@ -153,33 +160,45 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
   }
 
   async function handle(type, data, reply) {
-    if (!active || !['C2C_MESSAGE_CREATE', 'GROUP_AT_MESSAGE_CREATE'].includes(type) ||
+    if (!active || !['C2C_MESSAGE_CREATE', 'GROUP_AT_MESSAGE_CREATE', 'GROUP_MESSAGE_CREATE'].includes(type) ||
         !data?.id || typeof data.id !== 'string' || data.author?.bot) return;
-    const hasFiles = Array.isArray(data.attachments) && data.attachments.length > 0;
     if (data.attachments != null && !Array.isArray(data.attachments)) return;
-    if (hasFiles) {
-      if (type !== 'C2C_MESSAGE_CREATE' || !binding.owner || data.author?.user_openid !== binding.owner) return;
-    } else if (typeof data.content !== 'string' || (data.message_type ?? 0) !== 0) return;
+    const hasFiles = Boolean(data.attachments?.length);
     const age = now() - Date.parse(data.timestamp);
     if (!Number.isFinite(age) || age > 120000 || age < -30000) return;
-    const isGroup = type === 'GROUP_AT_MESSAGE_CREATE';
+    const isGroup = type !== 'C2C_MESSAGE_CREATE';
     const group = isGroup ? data.group_openid : null;
     const sender = isGroup ? data.author?.member_openid : data.author?.user_openid;
     if (!validId(sender) || (isGroup && !validId(group))) return;
-    const command = hasFiles ? '' : data.content.trim().replace(/^\/\s*/, '');
+    const allowed = group ? group === binding.group && sender === binding.member : sender === binding.owner;
+    const passive = type === 'GROUP_MESSAGE_CREATE' && !mentionedBot(data, binding.appId);
+    if (hasFiles) {
+      if (!allowed) return;
+    } else {
+      if (passive || typeof data.content !== 'string') return;
+      if ((data.message_type ?? 0) !== 0 && !imageRequest(data.content)) return;
+    }
+    const command = hasFiles ? '' : data.content.replace(/<@!?[^>\s]+>/g, ' ').trim().replace(/^\/\s*/, '');
     const pair = !group && !binding.owner && current(pairing) && command === '绑定 ' + pairing.code;
     const join = group && current(invite) && command === '绑定群 ' + invite.code;
-    const allowed = group ? group === binding.group && sender === binding.member : sender === binding.owner;
     if (!allowed && !pair && !join) return;
 
     for (const [key, expiry] of seen) if (expiry <= now()) seen.delete(key);
     const key = JSON.stringify([group, sender, data.id]);
+    if (passive) {
+      // A later GROUP_AT event with the same id must still be able to request OCR.
+      if (!seen.has(key) && !seen.has('image:' + key)) {
+        seen.set('image:' + key, now() + 180000);
+        holdings.remember(group, sender, data);
+      }
+      return;
+    }
     if (seen.has(key)) return;
     seen.set(key, now() + 180000);
     let text;
     try {
       if (hasFiles) {
-        text = await holdings.image(data.attachments);
+        text = await holdings.image(data.attachments, group, sender);
       } else if (pair) {
         update({ owner: sender });
         text = '已绑定本人。发送「状态」查看模拟盘。';
@@ -187,7 +206,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
         update({ group, member: sender });
         text = '群聊已绑定。只有绑定人可用指令，群内回复对所有人可见。';
       } else {
-        text = await execute(command, group, sender);
+        text = await execute(command, group, sender, data.message_reference);
       }
     } catch {
       text = '操作结果未确认，请检查本机模拟盘和 QQ 连接页。';
