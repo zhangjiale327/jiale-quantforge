@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomInt, createHmac } = require('node:crypto');
+const { createPositionReview } = require('./position');
 const { createLocalQuery } = require('./market');
 const { formatAssistant, help } = require('./format');
 const { riskSummary, resumeBlock } = require('../risk');
@@ -72,10 +73,11 @@ async function chat(session, question) {
   return formatAssistant(await response.json());
 }
 
-function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createLocalQuery(), ask = chat } = {}) {
+function createCommands(binding, save, { robot = paper, now = Date.now, code = pin, market = createLocalQuery(), ask = chat, positionOptions } = {}) {
   // Stable across gateway restarts. Never pass QQ identifiers to the assistant.
   const sessionFor = (group, sender) => 'qq_' + createHmac('sha256', binding.appSecret || '')
     .update(JSON.stringify([binding.appId, binding.owner, group, sender])).digest('hex');
+  const holdings = createPositionReview({ ...positionOptions, now });
   const seen = new Map();
   let pending, invite, pairing;
   let active = true;
@@ -90,6 +92,8 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
   }
 
   async function execute(command, group, sender) {
+    const resultText = await holdings.command(command, group);
+    if (resultText) return resultText;
     if (command === '取消') {
       pending = null;
       if (!group) invite = null;
@@ -150,15 +154,19 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
 
   async function handle(type, data, reply) {
     if (!active || !['C2C_MESSAGE_CREATE', 'GROUP_AT_MESSAGE_CREATE'].includes(type) ||
-        !data?.id || typeof data.id !== 'string' || typeof data.content !== 'string' || data.author?.bot ||
-        (data.message_type ?? 0) !== 0 || data.attachments?.length) return;
+        !data?.id || typeof data.id !== 'string' || data.author?.bot) return;
+    const hasFiles = Array.isArray(data.attachments) && data.attachments.length > 0;
+    if (data.attachments != null && !Array.isArray(data.attachments)) return;
+    if (hasFiles) {
+      if (type !== 'C2C_MESSAGE_CREATE' || !binding.owner || data.author?.user_openid !== binding.owner) return;
+    } else if (typeof data.content !== 'string' || (data.message_type ?? 0) !== 0) return;
     const age = now() - Date.parse(data.timestamp);
     if (!Number.isFinite(age) || age > 120000 || age < -30000) return;
     const isGroup = type === 'GROUP_AT_MESSAGE_CREATE';
     const group = isGroup ? data.group_openid : null;
     const sender = isGroup ? data.author?.member_openid : data.author?.user_openid;
     if (!validId(sender) || (isGroup && !validId(group))) return;
-    const command = data.content.trim().replace(/^\/\s*/, '');
+    const command = hasFiles ? '' : data.content.trim().replace(/^\/\s*/, '');
     const pair = !group && !binding.owner && current(pairing) && command === '绑定 ' + pairing.code;
     const join = group && current(invite) && command === '绑定群 ' + invite.code;
     const allowed = group ? group === binding.group && sender === binding.member : sender === binding.owner;
@@ -170,7 +178,9 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
     seen.set(key, now() + 180000);
     let text;
     try {
-      if (pair) {
+      if (hasFiles) {
+        text = await holdings.image(data.attachments);
+      } else if (pair) {
         update({ owner: sender });
         text = '已绑定本人。发送「状态」查看模拟盘。';
       } else if (join) {
@@ -195,7 +205,7 @@ function createCommands(binding, save, { robot = paper, now = Date.now, code = p
       queue = result.catch(() => {});
       return result;
     },
-    stop() { active = false; }
+    stop() { active = false; holdings.clear(); }
   };
 }
 

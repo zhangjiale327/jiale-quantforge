@@ -578,9 +578,20 @@ restoreChat();
 
 async function askAssistant(content) {
   if (!content || asking) return;
+  if (/^(仓位分析|分析我的仓位|分析当前仓位|截图分析|仓位\s.+)$/.test(content)) {
+    question.value = '';
+    if (get('position-review').hidden) {
+      message('提示', '请重启本机服务并刷新页面后使用仓位分析。', 'warning');
+      return;
+    }
+    get('position-review').open = true;
+    get('position-file').focus();
+    return;
+  }
   const clear = content === '清空对话';
+  if (clear) get('position-clear').click();
   asking = true;
-  for (const button of get('assistant').querySelectorAll('button')) button.disabled = true;
+  for (const button of get('assistant').querySelectorAll('#ask, #clear-chat, #examples button')) button.disabled = true;
   if (!clear) {
     message('你', content, 'user');
     question.value = '';
@@ -613,7 +624,7 @@ async function askAssistant(content) {
   } finally {
     pending.remove();
     asking = false;
-    for (const button of get('assistant').querySelectorAll('button')) button.disabled = false;
+    for (const button of get('assistant').querySelectorAll('#ask, #clear-chat, #examples button')) button.disabled = false;
     question.focus({ preventScroll: true });
   }
 }

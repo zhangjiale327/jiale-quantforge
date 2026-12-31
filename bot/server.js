@@ -10,6 +10,8 @@ const { createDecisionStore, replay } = require('./decisions');
 const { createAiService } = require('./ai.js');
 const { marketRequest } = require('./market-service');
 const { shared } = require('../market-cache');
+const { readImage, recognize, maxBytes } = require('./position-image');
+const { review } = require('./position-review');
 const { createAssistant } = require('./assistant.js');
 
 const root = path.resolve(__dirname, '..');
@@ -40,7 +42,7 @@ const origin = 'http://' + host;
 const staticFiles = new Set([
   'market.html', 'market-data.js', 'market-ui.js', 'market.css',
   'index.html', 'app.js', 'market-cache.js', 'binance.js', 'engine.js', 'styles.css',
-  'robot.html', 'robot-ui.js', 'robot.css', 'studio.js', 'market-picker.js',
+  'robot.html', 'robot-ui.js', 'position-ui.js', 'robot.css', 'studio.js', 'market-picker.js',
   'strategies/rules.js', 'strategies/sma.js', 'strategies/breakout.js', 'strategies/hold.js'
 ]);
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
@@ -154,8 +156,14 @@ async function handle(request, response) {
     }
   }
   if (request.method === 'POST') {
-    if (request.headers.origin !== origin || request.headers['content-type'] !== 'application/json') {
+    const image = pathname === '/api/position/recognize';
+    const allowed = image ? ['image/png', 'image/jpeg'] : ['application/json'];
+    if (request.headers.origin !== origin || !allowed.includes(request.headers['content-type'])) {
       return json(response, 403, { error: '仅支持本机控制台操作。' });
+    }
+    if (image) {
+      if (Number(request.headers['content-length']) > maxBytes) return json(response, 413, { error: '图片不能超过 8 MB。' });
+      return json(response, 200, await recognize(await readImage(request)));
     }
     const buffers = [];
     let size = 0;
@@ -163,6 +171,10 @@ async function handle(request, response) {
       size += chunk.length;
       if (size > 16384) return json(response, 413, { error: '配置过长。' });
       buffers.push(chunk);
+    }
+    if (pathname === '/api/position/analyze') {
+      const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      return json(response, 200, await review(data));
     }
     if (pathname === '/api/decisions/replay') {
       const { id } = JSON.parse(Buffer.concat(buffers).toString('utf8'));
