@@ -14,6 +14,7 @@ const { shared } = require('../market-cache');
 const { readImage, recognize, maxBytes } = require('./position-image');
 const { review } = require('./position-review');
 const { readCard } = require('./position-vision');
+const { classify } = require('./position-intent');
 const { createAssistant } = require('./assistant.js');
 
 const root = path.resolve(__dirname, '..');
@@ -195,6 +196,12 @@ async function handle(request, response) {
       size += chunk.length;
       if (size > 16384) return json(response, 413, { error: '配置过长。' });
       buffers.push(chunk);
+    }
+    if (pathname === '/api/position/question') {
+      // Leave the shared model available for the next scheduled scan.
+      if (busy || (shouldScan() && nextScan - Date.now() < 22000)) return json(response, 200, { intent: 'unknown' });
+      const { question } = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      return json(response, 200, { intent: await classify(ai, question) });
     }
     if (pathname === '/api/position/analyze') {
       const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));

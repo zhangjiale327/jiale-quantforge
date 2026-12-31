@@ -231,7 +231,7 @@ function assistantEnv(workdir) {
 
 function createCliProvider(config) {
   let probed;
-  return async function analyze(job, { prompt, parse, image } = {}) {
+  return async function analyze(job, { prompt, parse, image, classification } = {}) {
     if (!path.isAbsolute(config.cliPath)) throw new Error('请将 QF_AI_CLI_PATH 设为 Cursor CLI 的绝对路径。');
     if (!config.model) throw new Error('请填写个人 CLI 实际可用的 QF_AI_MODEL。');
     const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'qf-ai-'));
@@ -253,8 +253,8 @@ function createCliProvider(config) {
         '--model', config.model, '--output-format', 'json', prompt || promptFor(job)
       ], {
         cwd: workdir,
-        env: prompt && !image ? assistantEnv(workdir) : minimalEnv(),
-        timeoutMs: prompt ? Math.min(120000, Math.max(config.timeoutMs, 90000)) : config.timeoutMs,
+        env: prompt && !image && !classification ? assistantEnv(workdir) : minimalEnv(),
+        timeoutMs: classification ? 12000 : (prompt ? Math.min(120000, Math.max(config.timeoutMs, 90000)) : config.timeoutMs),
         outputLimit: prompt ? assistantOutputLimit : outputLimit
       });
       return parseCliOutput(stdout, parse, prompt ? assistantOutputLimit : outputLimit);
@@ -329,7 +329,7 @@ function createAiService(options = {}) {
   }
 
   let answering = false;
-  async function ask(prompt, parse, image) {
+  async function ask(prompt, parse, image, { classification } = {}) {
     if (!config.enabled || config.provider !== 'cursor-cli' || !provider) {
       throw new Error('未启用真实模型');
     }
@@ -337,7 +337,7 @@ function createAiService(options = {}) {
     if (!debit()) throw new Error('今日模型调用已达上限');
     answering = true;
     try {
-      return await provider(null, { prompt, parse, image });
+      return await provider(null, { prompt, parse, image, classification });
     } catch (error) {
       const message = String(error && error.message || '');
       if (/超时/.test(message)) throw new Error('模型分析超时，请稍后重试');

@@ -125,7 +125,7 @@ function analyze(input, market, now) {
   } else if (breached || crossing || hourly.trend === -sign) {
     status = '考虑减仓';
     advice = (breached ? threshold + '。' : crossing ? '标记价已越过防守位，仍需收盘确认。' : '小时趋势与仓位相反。') +
-      '先控制敞口，若下一根' + threshold + '，重新评估退出。';
+      '先控制敞口，若下一根 ' + threshold + '，重新评估退出。';
   } else if (aligned && share !== null && share > 0.5 && distance !== null) {
     status = '可继续观察持有';
     advice = '三个周期与仓位同向，主动成交支持。若' + threshold + '，撤销持有判断并评估减仓。';
@@ -134,7 +134,7 @@ function analyze(input, market, now) {
     advice = (distance === null ? '未提供强平价，无法判断强平缓冲。' : '趋势和主动成交方向尚未形成一致支持。') +
       '若' + threshold + '，优先评估减仓。';
   }
-  const direction = sign > 0 ? '多仓' : '空仓';
+  const direction = sign > 0 ? '多单' : '空单';
   const title = symbol + ' · ' + direction + (leverage ? ' ' + leverage + '×' : '') + ' · ' + status;
   const detail = [
     advice,
@@ -152,7 +152,8 @@ function analyze(input, market, now) {
     '北京时间 ' + timestamp(time) + ' · ' + timestamp(expiresAt) + ' 到期',
     '单仓分析未计手续费和资金费。未连接账户，未下单。'
   ].join('\n');
-  return { title, detail, status, symbol, expiresAt, change, distance, low, high, mark, advice };
+  return { title, detail, status, symbol, time, expiresAt, change, distance, low, high, mark, advice,
+    close: quick.last.close, trends: [quick, hourly, slow].map(trend), funding: market.funding };
 }
 
 async function review(input, { now = Date.now, load = fetchMarket } = {}) {

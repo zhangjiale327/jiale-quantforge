@@ -1,7 +1,9 @@
 'use strict';
 
 const { recognize, readImage, maxBytes } = require('../position-image');
-const { impact, correction, followUp } = require('./position-impact');
+const { impact, correction } = require('./position-impact');
+const { followUp, interpret } = require('./position-question');
+const { answer } = require('./position-answer');
 const { position, review, chartSummary } = require('../position-review');
 
 const hosts = new Set(['multimedia.nt.qq.com', 'multimedia.nt.qq.com.cn', 'gchat.qpic.cn', 'c2cpicdw.qpic.cn']);
@@ -51,7 +53,7 @@ async function identifyCard(bytes, group) {
 
 
 // A passive group event only retains a short-lived reference. Fetch on the sender's own request.
-function createPositionReview({ now, read = download, identify = identifyCard, analyze = review, chart = chartSummary }) {
+function createPositionReview({ now, read = download, identify = identifyCard, analyze = review, chart = chartSummary, classify }) {
   const sessions = new Map();
   const keyFor = (group, sender) => JSON.stringify([group, sender]);
   function remove(key) {
@@ -100,16 +102,23 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     }
     return lines.join('\n');
   }
-  async function assess(key, item, question) {
+  async function assess(key, item, question, focused = false) {
     const { data, snapshot } = item;
     try {
+      const q = focused ? await interpret(question, item.last, classify) : null;
+      if (q?.intent === 'clarify') return '请说明想看平仓、止盈、止损还是盈亏。评估价位时一次写一个具体价格，请勿使用百分比、倍数或仓位比例代替价格。';
       const result = await analyze(data);
       if (result.expiresAt && result.expiresAt <= now()) throw new Error('行情已过期。');
-      store(key, { data, snapshot, reviewed: true }, item.reviewed ? item.until : now() + followTime);
+      if (sessions.get(key) !== item || item.until <= now()) return '原仓位已过期或已更换，请重新发送单仓截图。';
+      const { mark, change, status } = result;
+      const last = { mark, change, status, question: q && { intent: q.intent, level: q.level, full: q.full } };
+      const focusedAnswer = q && Number.isFinite(mark) && answer(data, result, snapshot, q, item.last);
+      store(key, { data, snapshot, reviewed: true, last }, item.reviewed ? item.until : now() + followTime);
+      if (focusedAnswer) return focusedAnswer;
       const personal = impact(data, result, snapshot, question);
       const detail = personal ? result.detail.split('\n').filter(line => !line.startsWith('开仓 ') && line !== result.advice).join('\n').trim() : result.detail;
       return ['📊 ' + result.title, personal, result.advice, detail,
-        '仓位按原图假设未变。可问「反弹到某个价格呢」或「现在呢」，换仓请发新图。'].filter(Boolean).join('\n\n');
+        '按原仓位未变分析。10 分钟内可追问「要全平吗」「止盈设在某个价格可以吗」「现在呢」。换仓请发新图。'].filter(Boolean).join('\n\n');
     } catch (error) {
       return data.symbol + ' · ' + (data.side === 'short' ? '空单' : '多单') + ' · 开仓 ' + data.entry +
         '\n' + error.message + '\n未更新分析。可核对后回复「再分析」或更正单项。';
@@ -130,7 +139,8 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
       if (item?.data) {
         // Only private, corroborated cards qualify. Never treat an attachment caption as a command.
         if (!group && ((data.vision && !data.sideInferred) || data.snapshot)) {
-          const report = await assess(key, item, String(caption || '').slice(0, 300));
+          const question = String(caption || '').slice(0, 300);
+          const report = await assess(key, item, question, !imageRequest(question) && followUp(question));
           const warning = data.sideInferred ? '方向由图中价格和盈亏推算，请重点核对多空。' : '请核对方向和价格。';
           return (data.visionSkipped ? '🔎 本机识别，模型未复核。' : '🔎 识图初步分析。') + warning +
             '\n' + report + '\n可直接回复「开仓价 …」更正。';
@@ -150,7 +160,8 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     const item = sessions.get(key);
     const current = item && now() < item.until;
     if (item && !current) remove(key);
-    if (!current && /这(?:笔|单)|我的(?:仓位|空单|多单)|^反弹到/.test(text) && !/模拟盘|回测/.test(text) && !imageRequest(text)) {
+    const needsPosition = /这(?:笔|单)|我的(?:仓位|空单|多单)|^反弹到|^(?:我应该|现在要不要)?(?:平仓|全平)|^止[盈损].*\d|^那?\d+(?:\.\d+)?\s*(?:全平|平仓|呢)/;
+    if (!current && needsPosition.test(text) && !/模拟盘|回测/.test(text) && !imageRequest(text)) {
       return '没有可用的仓位快照。请重新发送单仓截图，我会按当前仓位重新分析。';
     }
     const confirm = /^(?:确认分析|对的|对|没错|正确|是的|确认无误|没问题|可以分析了)[。！!]*$/.test(text);
@@ -164,7 +175,7 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
         try { return preview(next, key, group); }
         catch (error) { return error.message; }
       }
-      const otherSymbol = text.toUpperCase().match(/\b[A-Z]{2,28}\b/g)?.find(word => !['AI', 'USDT', 'MA', 'ROI'].includes(word));
+      const otherSymbol = text.toUpperCase().match(/\b[A-Z]{2,28}\b/g)?.find(word => !['AI', 'USDT', 'MA', 'ROI', 'TP', 'SL', 'EMA'].includes(word));
       const same = !otherSymbol || otherSymbol === previous.symbol || otherSymbol + 'USDT' === previous.symbol;
       if (same && (imageRequest(text) || followUp(text) || confirm)) {
         if (item.partial) {
@@ -172,7 +183,9 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
           return preview(previous, key, group);
         }
         if (item.reviewed && confirm) return '已完成分析，没有待确认的操作。可问「现在呢」重新查行情，原确认已过期。';
-        if (item.reviewed || confirm || /分析|看看|还能拿|怎么办|怎么操作|反弹|跌到|涨到/.test(text)) return assess(key, item, text);
+        if (item.reviewed || confirm || /分析|看看|还能拿|怎么办|怎么操作|反弹|跌到|涨到/.test(text)) {
+          return assess(key, item, text, !confirm && followUp(text) && !imageRequest(text));
+        }
         return '请先核对这笔仓位。无误回复「对的」，或直接更正一项。';
       }
     }
