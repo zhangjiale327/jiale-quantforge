@@ -63,6 +63,7 @@ function createPositionReview({ now, read = download, identify = recognize, anal
     const lines = ['🔎 核对仓位 · USDT 永续',
       [symbol || '合约待填', direction || '方向待填', leverage ? leverage + '×' : '杠杆未知'].join(' · '),
       '开仓均价 ' + (entry || '待填') + ' · 强平价 ' + (liquidation || '未知')];
+    if (data.sideInferred) lines.push('⚠️ 方向由图中标记价、强平价和盈亏交叉推算，请重点核对多空。');
     if (symbol && direction && entry) {
       store(key, { data: position(data) });
       lines.push(group ? '请核对。2 分钟内 @我「确认分析」会在本群公开结果，@我「取消」可清除。' :

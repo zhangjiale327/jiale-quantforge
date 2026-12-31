@@ -42,6 +42,67 @@ test('英文截图保留小数，不从盈亏或颜色猜测方向', () => {
     { symbol: '', side: '', leverage: null, liquidation: null, entry: null });
 });
 
+function tradingScreen({ title = '持有仓位（1） 当前委托（4）', badge = '室', pnl = '+5.18',
+  mark = '0.142500', liquidation = '0.230200', entry = '0.1674' } = {}) {
+  const box = (text, x, y, w = 20, h = 3) => ({ text, x, y, w, h });
+  return [box('BTCUSDT 永续', 0, 1), box('开多', 10, 5), box('开空', 10, 10), box('O USDT', 40, 5),
+    box('OUSDT', 40, 10), box(title, 0, 20), box(badge + ' ABCUSDT 永续', 0, 30), box('全仓 20X', 45, 30),
+    box(pnl, 0, 40), box('持仓数量（USDT）', 0, 46), box('320.53', 0, 50),
+    box('开色价格（USDT）', 0, 55), box('榜记价格（USD7', 35, 55), box('强平价格《0S0T', 70, 55),
+    box(entry, 0, 60), box(mark, 35, 60), box(liquidation, 70, 60),
+    box('止盈/止损 0.100000', 0, 65), box('手填示例 BTC 多 10000 10x 强平价可省略', 0, 85, 90, 10)];
+}
+
+test('只读持仓卡片，隔离上方下单面板、保证金、委托数和聊天示例', () => {
+  const expected = { symbol: 'ABCUSDT', side: 'short', entry: 0.1674, leverage: 20, liquidation: 0.2302, sideInferred: true };
+  assert.deepEqual(parsePosition(tradingScreen().reverse()), expected);
+  assert.deepEqual(parsePosition(tradingScreen({ entry: '0,1674' })), expected);
+  const direct = parsePosition(tradingScreen({ badge: '空' }));
+  assert.equal(direct.side, 'short');
+  assert.equal(direct.sideInferred, undefined);
+  const noTab = ['开多', '开空', '0 USDT', 'O USDT', 'OUSDT', 'ABCUSDT 空', '开仓价 0.17'];
+  assert.equal(parsePosition(noTab.map(text => ({ text }))).side, 'short');
+  assert.equal(parsePosition([{ text: 'O/USDT 永续' }]).symbol, 'OUSDT');
+});
+
+test('方向标识模糊时交叉核对盈亏和强平价，缺失或矛盾时不猜', () => {
+  for (const item of [{ pnl: '-2' }, { pnl: '+0.00' }, { pnl: '' }, { mark: '' }, { liquidation: '' },
+    { liquidation: '0.1' }, { mark: '0.1674' }, { mark: '0.230200' }]) {
+    assert.equal(parsePosition(tradingScreen(item)).side, '');
+  }
+  assert.equal(parsePosition(tradingScreen({ liquidation: '0.1', pnl: '-5.18' })).side, 'long');
+  assert.equal(parsePosition(tradingScreen({ mark: '0.18', pnl: '-5.18' })).side, 'short');
+  assert.equal(parsePosition(tradingScreen({ entry: '' })).entry, null);
+  assert.equal(parsePosition([{ text: '开多' }, { text: 'ABCUSDT' }]).side, '');
+});
+
+test('持仓页签未选、真实多仓和同合约多张卡片不拼接', () => {
+  assert.throws(() => parsePosition(tradingScreen({ title: '持有仓位 (2)' })), /多个仓位/);
+  assert.throws(() => parsePosition(tradingScreen({ title: '持仓 (0)' })), /数量为 0/);
+  const one = tradingScreen({ title: 'Positions (1)' });
+  assert.throws(() => parsePosition([...one, { text: 'DEFUSDT', x: 0, y: 80, h: 3 }]), /多个仓位/);
+  assert.throws(() => parsePosition([...one, { text: '强平价格', x: 70, y: 80, h: 3 }]), /多个仓位/);
+});
+
+test('QQ 推算方向明确要求核对，用户确认后只将仓位字段交给分析器', async () => {
+  const calls = [];
+  const cmd = createCommands({ owner: 'me' }, assert.fail, { thinkMs: 0, positionOptions: {
+    read: async () => Buffer.alloc(1), identify: async () => parsePosition(tradingScreen()),
+    analyze: async data => { calls.push(data); return { title: '已分析', detail: data.symbol }; }
+  } });
+  async function send(id, event) {
+    let answer;
+    await cmd.receive('C2C_MESSAGE_CREATE', { id, timestamp: new Date().toISOString(),
+      author: { user_openid: 'me' }, ...event }, (_, text) => { answer = text; });
+    return answer;
+  }
+  const text = await send('1', { attachments: [{ content_type: 'image/jpeg' }] });
+  assert.match(text, /ABCUSDT · 空仓 · 20×[\s\S]*推算[\s\S]*确认分析/);
+  assert.deepEqual(calls, []);
+  assert.match(await send('2', { content: '确认分析' }), /已分析/);
+  assert.deepEqual(calls, [{ symbol: 'ABCUSDT', side: 'short', entry: 0.1674, leverage: 20, liquidation: 0.2302 }]);
+});
+
 test('拒绝无效方向、代码、开仓均价、杠杆和强平价', () => {
   assert.equal(position({ ...long, symbol: ' btc/usdt ' }).symbol, symbol);
   for (const item of [{ side: '多' }, { symbol: 'http://other' }, { entry: [] }, { entry: 0 },

@@ -61,6 +61,10 @@ if (location.origin === 'http://127.0.0.1:8768') {
         form.elements[key].value = typeof value === 'number'
           ? value.toLocaleString('en-US', { useGrouping: false, maximumSignificantDigits: 16 }) : value || '';
       }
+      if (data.sideInferred) {
+        status.textContent = '方向由图中标记价、强平价和盈亏交叉推算，请重点核对多空。';
+        return;
+      }
       status.textContent = data.symbol && data.side && data.entry
         ? '请对照截图逐项核对，有误可直接修改。' : '有字段未能识别，请对照截图补全合约、方向和开仓均价。';
     });

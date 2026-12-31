@@ -27,11 +27,76 @@ function numberIn(text) {
   return n > 0 && Number.isFinite(n) ? n : null;
 }
 
+const entryLabel = /开仓均价|开仓价格?|持仓均价|入场价格?|entry\s*price/i;
+const liquidationLabel = /预估强平价格?|强平价格?|预估爆仓价|li(?:q\.?|quidation)\s*price/i;
+const multiple = '发现多个仓位，请裁剪到一个 USDT 永续仓位后重试。';
+
+function positionArea(boxes) {
+  const header = /(?:持有仓位|当前持仓|持仓|positions)\s*\(\s*(\d+)\s*\)/i;
+  const tabs = boxes.filter(b => header.test(b.text));
+  if (!tabs.length) return boxes;
+  const [tab] = tabs;
+  const count = Number(tab.text.match(header)[1]);
+  if (tabs.length > 1 || count > 1) throw new Error(multiple);
+  if (!count) throw new Error('截图显示持仓数量为 0，请核对持仓页面。');
+  // Vision returns columns in reading order, not necessarily top to bottom.
+  if (!Number.isFinite(tab.y) || !tab.h) return boxes.slice(boxes.indexOf(tab) + 1);
+  // A thumbnail inside chat may have larger surrounding messages below it.
+  return boxes.filter(b => b.y > tab.y + tab.h / 2 && b.h <= 2.6 * tab.h &&
+    (!Number.isFinite(tab.x) || b.x + (b.w || 0) >= tab.x - tab.w / 8));
+}
+
+function contracts(text) {
+  const symbols = [];
+  for (const match of text.toUpperCase().matchAll(/\b([A-Z0-9]{1,28})[ /_-]*USDT\b/g)) {
+    const base = match[1];
+    if (!/[A-Z]/.test(base) || ['PRICE', 'MARGIN', 'PNL', 'VALUE', 'IN'].includes(base)) continue;
+    // Vision can read a zero margin as "O USDT". Accept a one-letter O only with contract context.
+    if (base === 'O' && !/永续|PERP|全仓|逐仓|CROSS|ISOLATED|LONG|SHORT|O[/_-]USDT/i.test(text)) continue;
+    symbols.push(base + 'USDT');
+  }
+  return symbols;
+}
+
+// Match one price cell. A number elsewhere in a row (e.g. the mark) must not fill a missing column.
+function cell(boxes, field, label, priceRow = false) {
+  if (!field) return null;
+  const tail = field.text.split(label).at(-1).replace(/\(\s*USDT\s*\)/ig, '');
+  const inline = numberIn(tail);
+  if (inline) return inline;
+  if (/\d/.test(tail) && !(priceRow && /^[（(《<]/.test(tail.trim()))) return null;
+  function price(text) {
+    // Only repair an unambiguous decimal comma in a zero-fraction quote, never '1,234'.
+    if (priceRow && /^0,\d{3}$/.test(text)) return null;
+    return numberIn(priceRow ? text.replace(/^0,(\d{4,})$/, '0.$1') : text);
+  }
+  const matches = boxes.filter(b => {
+    if (!price(b.text)) return false;
+    const dy = (b.y - field.y) / field.h;
+    const overlap = Math.min(field.x + field.w, b.x + b.w) - Math.max(field.x, b.x);
+    if (dy > 0.55 && dy < 3.6 && overlap > 0.4 * Math.min(field.w, b.w)) return true;
+    return !priceRow && Math.abs(dy) < 0.55 && b.x >= field.x + field.w;
+  });
+  return matches.length === 1 ? price(matches[0].text) : null;
+}
+
+const fuzzyEntry = /^开.[价價發]格/;
+const markLabel = /(?:标记价格?|.记价格|mark\s*price)/i;
+function priceColumns(boxes) {
+  const liq = boxes.find(b => liquidationLabel.test(b.text));
+  if (!liq?.h) return;
+  const row = boxes.filter(b => Math.abs(b.y - liq.y) < liq.h * 0.55 && b.x < liq.x).sort((a, b) => a.x - b.x);
+  // Tiny thumbnails often damage a character in 开仓价格 or 标记价格. Require all three aligned labels.
+  const entry = row.find(b => entryLabel.test(b.text) || fuzzyEntry.test(b.text));
+  const mark = row.find(b => markLabel.test(b.text));
+  if (!entry || !mark || entry.x >= mark.x) return;
+  return { entry, mark };
+}
+
 function parsePosition(lines) {
-  const boxes = lines.map(box => ({ ...box, text: box.text.normalize('NFKC').trim() }));
+  const boxes = positionArea(lines.map(box => ({ ...box, text: box.text.normalize('NFKC').trim() })));
   const text = boxes.map(b => b.text).join('\n');
-  const symbols = [...text.toUpperCase().matchAll(/\b([A-Z0-9]{1,28})[ /_-]*USDT\b/g)]
-    .filter(m => /[A-Z]/.test(m[1]) && !['PRICE', 'MARGIN', 'PNL', 'VALUE', 'IN'].includes(m[1])).map(m => m[1] + 'USDT');
+  const symbols = boxes.flatMap(b => contracts(b.text));
   // A cropped Binance chart can show only VOL(base) and VOL(USDT). Never infer entry from price lines.
   const volumeLabels = [...text.toUpperCase().matchAll(/\bVOL\s*\(\s*([A-Z0-9]{1,28})\s*\)/g)].map(m => m[1]);
   if (!symbols.length && volumeLabels.includes('USDT')) {
@@ -39,38 +104,39 @@ function parsePosition(lines) {
       if (!['USDT', 'USDC', 'USD'].includes(base) && /[A-Z]/.test(base)) symbols.push(base + 'USDT');
     }
   }
-  const long = /做多|多仓|开多|\blong\b|(?:^|\s)多(?:\s|$)/im.test(text);
-  const short = /做空|空仓|开空|\bshort\b|(?:^|\s)空(?:\s|$)/im.test(text);
+  const entries = boxes.filter(b => entryLabel.test(b.text));
+  const liquidations = boxes.filter(b => liquidationLabel.test(b.text));
+  if (new Set(symbols).size > 1 || text.match(new RegExp(entryLabel, 'gi'))?.length > 1 ||
+      liquidations.length > 1) throw new Error(multiple);
+  const columns = priceColumns(boxes);
+  if (columns && entries.length && columns.entry !== entries[0]) throw new Error(multiple);
+  const entry = columns ? cell(boxes, columns.entry, entries.length ? entryLabel : fuzzyEntry, true) :
+    cell(boxes, entries[0], entryLabel);
+  const liquidation = cell(boxes, liquidations[0], liquidationLabel, Boolean(columns));
   const multiples = [...text.matchAll(/(?:^|[^\d.])(\d{1,3})\s*[x×倍](?![a-z0-9])/gim)];
-  const leverage = multiples.length === 1 ? multiples[0] : null;
-  const entryLabel = /开仓均价|开仓价格?|持仓均价|入场价格?|entry\s*price/i;
-  if (new Set(symbols).size > 1 || text.match(new RegExp(entryLabel, 'gi'))?.length > 1) {
-    throw new Error('发现多个仓位，请裁剪到一个 USDT 永续仓位后重试。');
-  }
-  function value(label) {
-    const fields = boxes.filter(b => label.test(b.text));
-    if (fields.length !== 1) return null;
-    const [field] = fields;
-    const tail = field.text.split(label).at(-1).replace(/\(\s*USDT\s*\)/ig, '');
-    const inline = numberIn(tail);
-    if (inline) return inline;
-    if (/\d/.test(tail)) return null;
-    // Prefer the number directly below the label in a column. Leave ambiguous cells blank.
-    const numbers = boxes.filter(b => numberIn(b.text));
-    const below = numbers.filter(b => {
-      const dy = (b.y - field.y) / field.h;
-      const overlap = Math.min(field.x + field.w, b.x + b.w) - Math.max(field.x, b.x);
-      return dy > 0.55 && dy < 3.6 && overlap > 0.4 * Math.min(field.w, b.w);
-    });
-    const right = numbers.filter(b => Math.abs(b.y - field.y) < field.h * 0.55 && b.x >= field.x + field.w);
-    const matches = [...below, ...right];
-    return matches.length === 1 ? numberIn(matches[0].text) : null;
-  }
-  return {
+  const leverage = multiples.length === 1 ? Number(multiples[0][1]) : null;
+  const long = /做多|多仓|\blong\b|(?:^|\s)多(?:\s|$)|^多(?=[A-Z0-9]+USDT)/im.test(text);
+  const short = /做空|空仓|\bshort\b|(?:^|\s)空(?:\s|$)|^空(?=[A-Z0-9]+USDT)/im.test(text);
+  const data = {
     symbol: symbols[0] || '', side: long === short ? '' : long ? 'long' : 'short',
-    entry: value(entryLabel), liquidation: value(/预估强平价|强平价格?|预估爆仓价|li(?:q\.?|quidation)\s*price/i),
-    leverage: leverage && +leverage[1] > 0 && +leverage[1] <= 125 ? +leverage[1] : null
+    entry, liquidation, leverage: leverage > 0 && leverage <= 125 ? leverage : null
   };
+  // A blurred side badge needs two agreeing signals. Never use the order buttons or profit alone.
+  if (columns && !long && !short && entry && liquidation) {
+    const mark = cell(boxes, columns.mark, markLabel, true);
+    const pnl = boxes.filter(b => b.y < columns.entry.y && b.y > columns.entry.y - 7 * columns.entry.h &&
+      Math.abs(b.x - columns.entry.x) < columns.entry.w / 2 && /^[+\-−]/.test(b.text) && numberIn(b.text.slice(1)));
+    if (pnl.length === 1 && mark && mark !== entry && mark !== liquidation) {
+      const gain = pnl[0].text.startsWith('+');
+      const isLong = mark > liquidation;
+      const longFromPnl = gain ? mark > entry : mark < entry;
+      if (longFromPnl === isLong) {
+        data.side = isLong ? 'long' : 'short';
+        data.sideInferred = true;
+      }
+    }
+  }
+  return data;
 }
 
 let busy = false;
