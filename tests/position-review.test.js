@@ -248,7 +248,7 @@ test('QQ 识图拒绝未绑定用户和群，不执行附言，不调用模型�
     assert.equal(await send(undefined, { ...photo, ...options }), undefined);
   }
   assert.deepEqual(seen, []);
-  assert.match(await send('暂停模拟盘', { ...photo, id: 'abc' }), /核对仓位.*\nBTCUSDT · 多仓/);
+  assert.match(await send('暂停模拟盘', { ...photo, id: 'abc' }), /核对仓位[\s\S]*BTCUSDT · 多仓/);
   assert.equal(await send(undefined, { ...photo, id: 'abc' }), undefined);
   assert.match(await send('确认分析', { group: 'group' }), /本人私聊/);
   assert.deepEqual(seen, ['download', 'ocr']);

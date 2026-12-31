@@ -30,8 +30,15 @@ if (model === 'malicious-model') {
 }
 
 const prompt = args[args.length - 1] || '';
-if (prompt === 'test-chat' && (args[args.indexOf('--mode') + 1] !== 'ask' ||
-    args[args.indexOf('--sandbox') + 1] !== 'enabled' || !args.includes('--trust'))) process.exit(3);
+if (prompt === 'test-chat') {
+  const configDir = process.env.CURSOR_CONFIG_DIR;
+  let web = false;
+  try {
+    web = JSON.parse(require('node:fs').readFileSync(require('node:path').join(configDir, 'cli-config.json'), 'utf8')).autoAcceptWebSearch === true;
+  } catch {}
+  if (args[args.indexOf('--mode') + 1] !== 'ask' || args[args.indexOf('--sandbox') + 1] !== 'enabled' ||
+      !args.includes('--trust') || !web) process.exit(3);
+}
 if (/account|DINGTALK|webhook|paper\.json|api[_-]?key/i.test(prompt)) {
   process.stderr.write('prompt leaked private fields');
   process.exit(2);

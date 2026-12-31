@@ -98,8 +98,23 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     }, { displayQrCodeToConsole: false, source: 'quantforge' });
   }
 
+  async function notifyTrade(text) {
+    const content = String(text || '').trim().slice(0, 1800);
+    if (!content) throw new Error('通知内容为空');
+    if (binding?.owner && disconnect?.sendUser) {
+      try {
+        await disconnect.sendUser(binding.owner, content);
+        return { ok: true, to: 'owner' };
+      } catch {}
+    }
+    if (!binding?.group || !disconnect?.sendGroup) throw new Error('QQ 通知不可用');
+    await disconnect.sendGroup(binding.group, content);
+    return { ok: true, to: 'group' };
+  }
+
   function act(action, data) {
     if (action === '/monitor-threshold') setThreshold(data?.threshold);
+    if (action === '/notify') return notifyTrade(data?.text);
     if (action === '/connect') begin();
     if (action === '/disconnect') {
       fs.rmSync(file, { force: true });
@@ -119,7 +134,7 @@ function createBridge({ file = dataFile, startQrConnect, qrImage, gateway = conn
     binding = JSON.parse(fs.readFileSync(file, 'utf8'));
     online();
   }
-  return { act, stop };
+  return { act, stop, notify: notifyTrade };
 }
 
 function createServer(bridge) {
@@ -141,6 +156,25 @@ function createServer(bridge) {
       if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
         const [file, type] = files[req.url];
         return end(200, fs.readFileSync(path.join(__dirname, file)), type);
+      }
+      if (req.method === 'POST' && req.url === '/notify') {
+        if (req.headers.origin !== 'http://127.0.0.1:8768' || req.headers['content-type'] !== 'application/json') return end(403);
+        (async () => {
+          const buffers = [];
+          let bytes = 0;
+          for await (const chunk of req) {
+            bytes += chunk.length;
+            if (bytes > 4096) return end(413, JSON.stringify({ error: '通知内容过长' }));
+            buffers.push(chunk);
+          }
+          try {
+            const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+            end(200, JSON.stringify(await bridge.notify(data.text)));
+          } catch (error) {
+            end(400, JSON.stringify({ error: error.message }));
+          }
+        })().catch(() => end(500, JSON.stringify({ error: '通知发送失败' })));
+        return;
       }
       if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
           req.headers['content-type'] !== 'application/json') return end(403);

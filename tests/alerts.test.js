@@ -63,7 +63,10 @@ test('QQ 主动群预警通过官方群接口发送，且不借用被动回复�
   t.after(connection);
   await connection.sendGroup('bound_group', '真实行情预警');
   assert.deepEqual(sent, [{ url: 'https://api.bot.qq.com/v2/groups/bound_group/messages', body: { content: '真实行情预警', msg_type: 0 } }]);
+  await connection.sendUser('owner_user', '模拟开仓通知');
+  assert.deepEqual(sent[1], { url: 'https://api.bot.qq.com/v2/users/owner_user/messages', body: { content: '模拟开仓通知', msg_type: 0 } });
   await assert.rejects(connection.sendGroup('bad/group', '预警'), /不可用/);
+  await assert.rejects(connection.sendUser('bad/user', '通知'), /不可用/);
 });
 
 test('阈值从 10% 改为 3% 后使用现有滚动样本，告警显示新阈值', () => {

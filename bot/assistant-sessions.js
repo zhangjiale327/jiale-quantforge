@@ -5,8 +5,8 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 
 const maxSessions = 100;
-const maxTurns = 10;
-const defaultMinutes = 15;
+const maxTurns = 24;
+const defaultMinutes = 1440;
 const tools = {
   status: '模拟盘状态', portfolio: '持仓', pnl: '盈亏', risk: '风控', strategy: '策略',
   market: '市场分析', depth: '挂单', distribution: '持仓分布', liquidation: '清算地图',
@@ -37,6 +37,21 @@ function validRecord(value) {
       Number.isSafeInteger(turn?.time) && typeof turn.question === 'string' && turn.question.length <= 300 &&
       typeof turn.summary === 'string' && turn.summary.length <= 1200 &&
       typeof turn.topic === 'string' && turn.topic.length <= 128);
+}
+
+function rememberedReply(answer, topic) {
+  const summary = String(answer?.analysis?.summary || '').replace(/\s+/g, ' ').trim();
+  if (summary) return summary.slice(0, 1200);
+  if (topic) return ('已查询 ' + topic).slice(0, 1200);
+  return '';
+}
+
+function publicTurns(turns) {
+  return turns.map(turn => ({
+    question: turn.question,
+    reply: turn.summary || (turn.topic ? '已查询 ' + turn.topic : ''),
+    topic: turn.topic
+  }));
 }
 
 function createSessions({ dataDir, now = Date.now, ttlMinutes } = {}) {
@@ -100,14 +115,14 @@ function createSessions({ dataDir, now = Date.now, ttlMinutes } = {}) {
     const record = entries.get(key);
     if (!record) return null;
     const turn = record.turns.at(-1);
-    return { plan: record.plan, last: turn.question, reply: turn.summary };
+    return { plan: record.plan, last: turn.question, reply: turn.summary, history: publicTurns(record.turns) };
   }
 
   function remember(session, plan, question, answer) {
     const key = keyFor(session);
     prune();
     const topic = plan ? [...plan.symbols, tools[plan.tool], plan.days && plan.days + ' 天'].filter(Boolean).join(' · ') : '';
-    const turn = { time: now(), question, summary: (answer.analysis?.summary || '').slice(0, 1200), topic };
+    const turn = { time: now(), question, summary: rememberedReply(answer, topic), topic };
     const turns = [...(entries.get(key)?.turns || []), turn].slice(-maxTurns);
     entries.delete(key);
     entries.set(key, { plan, turns });
@@ -126,7 +141,7 @@ function createSessions({ dataDir, now = Date.now, ttlMinutes } = {}) {
     const key = keyFor(session);
     const stored = prune();
     const turns = entries.get(key)?.turns || [];
-    return { turns: structuredClone(turns), ttlMinutes: ttl / 60000, warning: stored ? '' : warning };
+    return { turns: structuredClone(turns), ttlMinutes: ttl / 60000, maxTurns, warning: stored ? '' : warning };
   }
 
   return { get, remember, clear, history, prune };

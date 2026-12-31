@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { scalpDefaults, initialState, validate } = require('../bot/robot.js');
-const { scanScalp, parseDecisions } = require('../bot/scalp.js');
+const { scanScalp, parseDecisions, pickUniverse } = require('../bot/scalp.js');
 
 const base = Date.UTC(2026, 11, 30, 6, 0);
 const settings = validate({ ...scalpDefaults, symbols: ['ASSETUSDT', 'OTHERUSDT'] });
@@ -53,6 +53,9 @@ test('未达单笔净盈利 2U 继续持仓，达到则回收资金，平仓无�
   assert.ok(third.portfolio.cash >= 102);
   assert.equal(third.portfolio.reserved, 0);
   assert.ok(third.events.some(item => item.trade?.action === 'close_long'));
+  const { tradeNotices } = require('../bot/trade-notice.js');
+  assert.match(tradeNotices(initial.events).join('\n'), /模拟开仓[\s\S]*依据/);
+  assert.match(tradeNotices(third.events).join('\n'), /模拟平仓[\s\S]*盈利/);
 });
 
 test('模型失败、非法方向或交易所最低金额不满足时跳过开仓', async () => {
@@ -155,4 +158,28 @@ test('共享盘熔断不以重复行情成交，恢复报价后只平剩余仓�
   assert.equal(flat.portfolio.reserved, 0);
   assert.equal(flat.events.filter(e => e.risk === 'daily_loss').length, 1);
   assert.ok(Math.abs(flat.portfolio.equity - 100 - flat.portfolio.realized) < 1e-10);
+});
+
+test('全市场模式只把筛选后的候选交给模型，并可开非自选币', async () => {
+  const config = validate({ ...scalpDefaults });
+  assert.equal(config.universe, 'all');
+  const board = [
+    { symbol: 'BTCUSDT', price: 10, mark: 10, changePct: 1, quoteVolume: 9e6, rules: { lot: 0.001, minQty: 0.001, minNotional: 50 } },
+    { symbol: 'MOONUSDT', price: 10, mark: 10, changePct: 8, quoteVolume: 5e6, rules: { lot: 0.001, minQty: 0.001, minNotional: 5 } },
+    { symbol: 'THINUSDT', price: 10, mark: 10, changePct: 20, quoteVolume: 100, rules: { lot: 0.001, minQty: 0.001, minNotional: 5 } }
+  ];
+  assert.deepEqual(pickUniverse(board, board.map(row => row.symbol), new Set(), config, 100, 100), ['MOONUSDT']);
+  const quoteFor = async symbol => quote(symbol, 10, base, { changePct: symbol === 'MOONUSDT' ? 8 : 1 });
+  quoteFor.list = async () => board.map(row => row.symbol);
+  quoteFor.board = async () => board;
+  const calls = [];
+  const result = await scanScalp(initialState(config), quoteFor, model({ MOONUSDT: 'long' }, calls), () => base);
+  assert.deepEqual(calls[0].candidates.map(item => item.symbol), ['MOONUSDT']);
+  assert.ok(result.positions.MOONUSDT.account.units > 0);
+  assert.equal(result.positions.BTCUSDT, undefined);
+  const nextQuote = async symbol => quote(symbol, 10, base + 60000);
+  nextQuote.list = quoteFor.list;
+  nextQuote.board = quoteFor.board;
+  const later = await scanScalp(result, nextQuote, undefined, () => base + 60000);
+  assert.ok(later.positions.MOONUSDT.account.units > 0);
 });

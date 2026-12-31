@@ -8,19 +8,20 @@ const { spawn } = require('node:child_process');
 const signalNames = { 1: '做多', 0: '空仓', '-1': '做空' };
 const quoteMaxAge = 180000;
 const outputLimit = 8000;
+const assistantOutputLimit = 32000;
 const fieldLimit = 180;
 const queueLimit = 20;
 const cooldownMs = 60 * 60 * 1000;
 
 function readConfig(env = process.env) {
-  const dailyLimit = Number(env.QF_AI_DAILY_LIMIT || 10);
+  const dailyLimit = Number(env.QF_AI_DAILY_LIMIT || 100);
   const timeoutMs = Number(env.QF_AI_TIMEOUT_MS || 45000);
   return {
     enabled: env.QF_AI_ENABLED === 'true',
     provider: env.QF_AI_PROVIDER || 'cursor-cli',
     model: typeof env.QF_AI_MODEL === 'string' ? env.QF_AI_MODEL.trim() : '',
     cliPath: typeof env.QF_AI_CLI_PATH === 'string' ? env.QF_AI_CLI_PATH.trim() : '',
-    dailyLimit: Number.isInteger(dailyLimit) && dailyLimit > 0 && dailyLimit <= 100 ? dailyLimit : 10,
+    dailyLimit: Number.isInteger(dailyLimit) && dailyLimit > 0 && dailyLimit <= 100 ? dailyLimit : 100,
     timeoutMs: Number.isInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 120000 ? timeoutMs : 45000,
     notify: env.QF_AI_NOTIFY === 'true'
   };
@@ -71,8 +72,8 @@ function parseModelOutput(raw) {
   return result;
 }
 
-function parseCliOutput(stdout, parse = parseModelOutput) {
-  if (typeof stdout !== 'string' || stdout.length > outputLimit) throw new Error('CLI 输出过长或为空。');
+function parseCliOutput(stdout, parse = parseModelOutput, limit = outputLimit) {
+  if (typeof stdout !== 'string' || stdout.length > limit) throw new Error('CLI 输出过长或为空。');
   const outer = JSON.parse(stdout);
   if (!outer || typeof outer !== 'object') throw new Error('CLI 外层结果无效。');
   if (outer.is_error) throw new Error('CLI 返回错误。');
@@ -186,11 +187,11 @@ function runCommand(command, args, options) {
     }, options.timeoutMs);
     child.stdout.on('data', chunk => {
       stdout += chunk;
-      if (stdout.length > outputLimit) child.kill('SIGKILL');
+      if (stdout.length > (options.outputLimit || outputLimit)) child.kill('SIGKILL');
     });
     child.stderr.on('data', chunk => {
       stderr += chunk;
-      if (stderr.length > outputLimit) child.kill('SIGKILL');
+      if (stderr.length > (options.outputLimit || outputLimit)) child.kill('SIGKILL');
     });
     child.on('error', error => {
       clearTimeout(timer);
@@ -198,7 +199,7 @@ function runCommand(command, args, options) {
     });
     child.on('close', code => {
       clearTimeout(timer);
-      if (stdout.length > outputLimit) return reject(new Error('模型输出过长。'));
+      if (stdout.length > (options.outputLimit || outputLimit)) return reject(new Error('模型输出过长。'));
       if (code !== 0) return reject(new Error(stderr.trim() ? 'CLI 调用失败。' : 'CLI 异常退出。'));
       resolve(stdout);
     });
@@ -213,6 +214,19 @@ function minimalEnv() {
     LANG: 'en_US.UTF-8',
     NO_OPEN_BROWSER: '1'
   };
+}
+
+function assistantEnv(workdir) {
+  const configDir = path.join(workdir, 'cli-config');
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  let cfg = { version: 1, permissions: { allow: [], deny: [] } };
+  try {
+    cfg = { ...cfg, ...JSON.parse(fs.readFileSync(path.join(os.homedir(), '.cursor', 'cli-config.json'), 'utf8')) };
+  } catch {}
+  cfg.autoAcceptWebSearch = true;
+  cfg.sandbox = { ...(cfg.sandbox && typeof cfg.sandbox === 'object' ? cfg.sandbox : {}), mode: 'enabled', networkAccess: 'allow_all' };
+  fs.writeFileSync(path.join(configDir, 'cli-config.json'), JSON.stringify(cfg), { mode: 0o600 });
+  return { ...minimalEnv(), CURSOR_CONFIG_DIR: configDir };
 }
 
 function createCliProvider(config) {
@@ -237,8 +251,13 @@ function createCliProvider(config) {
       const stdout = await runCommand(config.cliPath, [
         probed.printFlag, '--mode', 'ask', '--trust', ...(prompt ? ['--sandbox', 'enabled'] : []),
         '--model', config.model, '--output-format', 'json', prompt || promptFor(job)
-      ], { cwd: workdir, env: minimalEnv(), timeoutMs: config.timeoutMs });
-      return parseCliOutput(stdout, parse);
+      ], {
+        cwd: workdir,
+        env: prompt && !image ? assistantEnv(workdir) : minimalEnv(),
+        timeoutMs: prompt ? Math.min(120000, Math.max(config.timeoutMs, 90000)) : config.timeoutMs,
+        outputLimit: prompt ? assistantOutputLimit : outputLimit
+      });
+      return parseCliOutput(stdout, parse, prompt ? assistantOutputLimit : outputLimit);
     } finally {
       fs.rmSync(workdir, { recursive: true, force: true });
     }
@@ -319,8 +338,11 @@ function createAiService(options = {}) {
     answering = true;
     try {
       return await provider(null, { prompt, parse, image });
-    } catch {
-      throw new Error('模型超时或响应无效，请检查 Cursor 登录状态与模型配置');
+    } catch (error) {
+      const message = String(error && error.message || '');
+      if (/超时/.test(message)) throw new Error('模型分析超时，请稍后重试');
+      if (/JSON|字段|标记|结构|缺少回复|过长|CLI/.test(message)) throw new Error('模型已返回内容，但解读格式无效，请再试一次');
+      throw new Error('模型暂时连不上，请检查网络与 Cursor 登录状态');
     } finally {
       answering = false;
     }

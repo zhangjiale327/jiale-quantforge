@@ -304,6 +304,35 @@ const BinanceMarket = (() => {
       }
       return { symbol, time: now, price, mark, changePct, nextFundingTime, funding, bars, recent, rules };
     }
+    snapshot.list = () => futuresInfo.symbols.filter(item => item.status === 'TRADING' &&
+      item.contractType === 'PERPETUAL' && item.marginAsset === 'USDT' && item.quoteAsset === 'USDT')
+      .map(item => item.symbol);
+    snapshot.board = async () => {
+      const [tickers, premiums] = await Promise.all([request('ticker/24hr'), request('premiumIndex')]);
+      if (!Array.isArray(tickers) || !Array.isArray(premiums)) throw new Error('币安全市场行情格式有误。');
+      const marks = new Map(premiums.map(item => [item.symbol, item]));
+      const rows = [];
+      for (const ticker of tickers) {
+        const product = futuresInfo.symbols.find(item => item.symbol === ticker.symbol);
+        const premium = marks.get(ticker.symbol);
+        if (!product || product.status !== 'TRADING' || product.contractType !== 'PERPETUAL' ||
+            product.marginAsset !== 'USDT' || product.quoteAsset !== 'USDT' || !premium) continue;
+        const price = Number(ticker.lastPrice);
+        const mark = Number(premium.markPrice);
+        const changePct = Number(ticker.priceChangePercent);
+        const quoteVolume = Number(ticker.quoteVolume);
+        const nextFundingTime = premium.nextFundingTime;
+        if (![price, mark, quoteVolume].every(value => Number.isFinite(value) && value >= 0) ||
+            !Number.isFinite(changePct) || price <= 0 || mark <= 0 ||
+            !Number.isSafeInteger(nextFundingTime) || nextFundingTime <= now) continue;
+        rows.push({
+          symbol: ticker.symbol, price, mark, changePct, quoteVolume, nextFundingTime,
+          rules: tradingRules(product, true)
+        });
+      }
+      if (!rows.length) throw new Error('币安全市场行情缺失。');
+      return rows;
+    };
     return snapshot;
   }
 

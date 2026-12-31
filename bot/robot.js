@@ -7,15 +7,18 @@ const { strategy: scalpStrategy, maxExposure, initialPortfolio, scanScalp } = re
 const {
   riskDefaults, initialRisk, totalEquity, positionRisk, portfolioGuard, resumeBlock, updateRisk, limitReason
 } = require('./risk.js');
+const { levels } = require('./trade-notice.js');
 
 const defaults = {
   symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], threshold: 5,
   strategy: 'sma', fast: 20, slow: 60, direction: 'both', leverage: 1,
   capital: 10000, exposure: 100, maintenanceRate: 0.5, fee: 5, slippage: 3,
+  universe: 'watch',
   ...riskDefaults.daily
 };
 const scalpDefaults = {
   ...defaults, strategy: scalpStrategy, capital: 100, exposure: 10,
+  universe: 'all',
   ...riskDefaults.scalp
 };
 const actionNames = {
@@ -43,6 +46,7 @@ function validate(input) {
       new Set(symbols).size !== symbols.length || symbols.some(s => typeof s !== 'string' || !/^[\p{L}\p{N}]{1,28}USDT$/u.test(s))) {
     throw new Error('请填写 1 至 10 个不同的 USDT 永续合约代码。');
   }
+  config.universe = config.strategy === scalpStrategy ? 'all' : 'watch';
   if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1000) throw new Error('涨跌阈值须大于 0 且不超过 1000%。');
   if (!Number.isFinite(config.maxLossUsdt) || config.maxLossUsdt < 0 || config.maxLossUsdt > 1e12) {
     throw new Error('单笔最大亏损须为 0 至 1 万亿 USDT，填 0 表示关闭。');
@@ -132,7 +136,17 @@ function prepare(settings, previous, quote) {
     if (forced) add('risk', '风控平仓 · ' + forced.message, { risk: forced.code });
     for (const trade of account.trades) {
       const type = trade.action.startsWith('liquidate') ? 'liquidation' : 'fill';
-      add(type, `${actionNames[trade.action]} ${trade.units}，成交价 ${format(trade.price)} USDT`, { trade });
+      const opening = trade.action.startsWith('open_');
+      const extras = { trade, reason: position.reason };
+      if (opening && position.account.units) {
+        Object.assign(extras, { allocation: position.account.walletBalance, ...levels(position, quote, settings) });
+      } else if (!opening) {
+        const start = previous?.tradeStartEquity ?? previous?.account.walletBalance;
+        extras.entryPrice = previous?.account.entryPrice;
+        extras.pnl = Number.isFinite(start) ? position.account.walletBalance - start : null;
+        extras.equity = position.account.equity;
+      }
+      add(type, `${actionNames[trade.action]} ${trade.units}，成交价 ${format(trade.price)} USDT`, extras);
     }
     if (account.stats().skippedEntries) add('skip', '模拟开仓低于合约最小数量或名义金额，已跳过。');
     return { position, events };
@@ -149,7 +163,7 @@ function advance(settings, previous, quote) {
 
 async function scan(state, getFeed = futuresFeed, ask, now = Date.now, audit) {
   if (state.risk?.halted && !state.risk.pending?.length) return { ...state, running: false };
-  const signal = AbortSignal.timeout(45000);
+  const signal = AbortSignal.timeout(state.settings.universe === 'all' ? 90000 : 45000);
   const quoteFor = await getFeed(signal);
   if (state.settings.strategy === scalpStrategy) {
     return audit ? recordScalp(state, quoteFor, ask, now, audit) : scanScalp(state, quoteFor, ask, now);
@@ -191,7 +205,7 @@ function restoreState(saved) {
   state.risk ||= initialRisk(totalEquity(state), state.lastScan || Date.now());
   if (state.risk.halted) {
     state.running = false;
-    state.risk.pending = settings.symbols.filter(symbol => state.positions[symbol]?.account.units);
+    state.risk.pending = Object.keys(state.positions).filter(symbol => state.positions[symbol]?.account.units);
   }
   for (const [symbol, position] of Object.entries(state.positions)) {
     if (!position.account.units) continue;
@@ -201,6 +215,11 @@ function restoreState(saved) {
       (entry ? entry.trade.cash + entry.trade.commission : position.account.walletBalance);
   }
   return state;
+}
+
+function resetState(state, input) {
+  if (state.risk?.pending?.length) throw new Error('风控平仓尚未完成，请等待行情恢复。');
+  return initialState(validate(input || state.settings));
 }
 
 function startState(state, input, time = Date.now()) {
@@ -221,4 +240,4 @@ function startState(state, input, time = Date.now()) {
   return { changed, next: { ...next, running: true, errors: {} } };
 }
 
-module.exports = { validate, initialState, advance, scan, restoreState, startState, scalpDefaults };
+module.exports = { validate, initialState, advance, scan, restoreState, startState, resetState, scalpDefaults };

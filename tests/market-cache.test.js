@@ -214,6 +214,25 @@ test('模拟盘实时成交和标记价不读分析缓存，预警每轮取价�
   }
   assert.equal(times, 2);
   assert.equal(prices, researchPrices + 2);
+  const feed = await futuresFeed();
+  assert.deepEqual(feed.list(), [product.symbol]);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const time = Date.now();
+    if (url.pathname.endsWith('/time')) return Response.json({ serverTime: time });
+    if (url.pathname.endsWith('/exchangeInfo')) return Response.json({ symbols: [product] });
+    if (url.pathname.endsWith('/premiumIndex') && !url.searchParams.get('symbol')) {
+      return Response.json([{ symbol: product.symbol, markPrice: '100', time, nextFundingTime: time + hour }]);
+    }
+    if (url.pathname.endsWith('/ticker/24hr') && !url.searchParams.get('symbol')) {
+      return Response.json([{ symbol: product.symbol, lastPrice: '100', priceChangePercent: '2.5', quoteVolume: '2000000' }]);
+    }
+    return Response.json({});
+  });
+  const boardFeed = await futuresFeed();
+  const board = await boardFeed.board();
+  assert.equal(board[0].symbol, product.symbol);
+  assert.equal(board[0].quoteVolume, 2000000);
+  assert.equal(board[0].rules.minNotional, 5);
   const calls = new Map();
   let now = 0;
   const monitor = createMarketMonitor({ autoStart: false, now: () => now, request: async url => {

@@ -2,7 +2,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { initialState, advance, scan, validate } = require('../bot/robot.js');
+const { initialState, advance, scan, validate, resetState } = require('../bot/robot.js');
+const { tradeNotices } = require('../bot/trade-notice.js');
 const { makeChannels, notificationText } = require('../bot/notify.js');
 
 const settings = {
@@ -51,6 +52,24 @@ test('单币行情失败不会中断其他币种扫描，错误代码在启动�
   });
   assert.equal(result.errors.BTCUSDT, '行情超时');
   assert.ok(result.positions.ETHUSDT);
+});
+
+test('清空账本会丢掉旧仓和盈亏，开平仓通知包含依据、方向、仓位、止盈止损和盈亏', () => {
+  const opened = advance(settings, undefined, sample);
+  const notices = tradeNotices(opened.events);
+  assert.equal(resetState({ ...initialState(settings), positions: { BTCUSDT: opened.position }, running: true }).positions.BTCUSDT, undefined);
+  assert.match(notices[0], /模拟开仓/);
+  assert.match(notices[0], /BTCUSDT · 开多/);
+  assert.match(notices[0], /依据/);
+  assert.match(notices[0], /仓位/);
+  assert.match(notices[0], /止盈|止损/);
+  const closed = advance(settings, opened.position, {
+    ...sample, time: sample.time + 86400000, price: 90, mark: 90,
+    bars: [...sample.bars, { date: '2026-02-03', close: 80 }]
+  });
+  const closeNotice = tradeNotices(closed.events).find(text => /模拟平仓/.test(text));
+  assert.match(closeNotice, /平多/);
+  assert.match(closeNotice, /亏损|盈利/);
 });
 
 test('可选通知渠道按钉钉签名和 OneBot 协议生成请求，默认仅保留站内事件', async t => {
@@ -123,6 +142,8 @@ test('风控字段拒绝空值、负数和非有限值，旧配置仍需有效�
   assert.throws(() => validate({ ...settings, dailyLossLimitUsdt: Infinity }), /单日亏损/);
   assert.throws(() => validate({ ...settings, capital: null }));
   assert.throws(() => validate({}));
+  assert.equal(validate(initialState().settings).universe, 'watch');
+  assert.equal(require('../bot/robot.js').scalpDefaults.universe, 'all');
 });
 
 test('日线最长持仓从首次成交计时，触线不反手，下一轮不会重复记录', () => {

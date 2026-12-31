@@ -52,14 +52,16 @@ async function post(url, data, token) {
 }
 
 function notificationText(events) {
+  const { isTradeEvent, formatTradeNotice } = require('./trade-notice.js');
   const lines = events.map(event => {
+    if (isTradeEvent(event)) return formatTradeNotice(event);
     if (event.type === 'risk' && Number.isFinite(event.equity)) {
       return event.message + ' · 组合权益 ' + event.equity.toFixed(2) + ' USDT';
     }
     const sign = event.changePct > 0 ? '+' : '';
     return `${event.symbol} · ${event.message}\n现价 ${event.price} USDT · 24h ${sign}${event.changePct.toFixed(2)}%`;
   });
-  return ['QuantForge · USDT 永续模拟盘', new Date(events[0].time).toISOString(), ...lines].join('\n');
+  return ['QuantForge · USDT 永续模拟盘', new Date(events[0].time).toISOString(), ...lines].join('\n\n');
 }
 
 module.exports = { makeChannels, notificationText };

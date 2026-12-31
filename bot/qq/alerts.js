@@ -71,11 +71,26 @@ function createDetector(initialThreshold = defaultThreshold) {
 
 function formatAlerts(alerts) {
   const time = new Date(alerts[0].time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-  return ['🚨 币安全市场合约涨幅预警', `滚动5分钟涨幅达到${alerts[0].threshold}%`, time + '（北京时间）', '',
+  return ['🚨 币安全市场合约涨幅预警',
+    `📈 滚动5分钟涨幅达到${alerts[0].threshold}%`,
+    '⏱ ' + time + '（北京时间）',
     ...alerts.map(alert => [
-      `${alert.symbol} · ${alert.market} · +${alert.change.toFixed(2)}%`,
-      `${alert.previousPrice} → ${alert.price}`,
-      alert.analysis
+      `🪙 ${alert.symbol} · ${alert.market} · +${alert.change.toFixed(2)}%`,
+      `💵 ${alert.previousPrice} → ${alert.price}`,
+      alert.analysis && alert.analysis.split('\n').map(line => {
+        if (line.startsWith('方向 ')) return '🧭 ' + line;
+        if (line.startsWith('多头防线')) return '🟢 ' + line;
+        if (line.startsWith('空头防线')) return '🔴 ' + line;
+        if (line.startsWith('触发价')) return '⚠️ ' + line;
+        if (line.startsWith('最近已收盘') || line.startsWith('K线') || line.startsWith('1小时')) return '🕯 ' + line;
+        if (line.startsWith('24小时')) return '📈 ' + line;
+        if (line.startsWith('标记价')) return '💸 ' + line;
+        if (line.startsWith('买一/卖一')) return '📚 ' + line;
+        if (line.startsWith('未平仓量')) return '📌 ' + line;
+        if (line.includes('多/空比')) return '⚖️ ' + line;
+        if (line.startsWith('暂无数据') || line.startsWith('多空防线')) return '⚠️ ' + line;
+        return '▫️ ' + line;
+      }).join('\n')
     ].filter(Boolean).join('\n'))].join('\n\n');
 }
 

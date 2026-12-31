@@ -30,7 +30,7 @@ async function refresh(action = 'status', data = {}) {
     get('tip').textContent = pin ? '私聊机器人发送上面的完整口令，完成身份验证。口令每两分钟更新。' :
       bound ? '仅绑定账号可以私聊操作。凭证保存在本机，请勿分享。' :
       '用本人手机 QQ 扫码，选择一个专用机器人并确认授权。请勿转发二维码。';
-    get('group').textContent = group ? '已开放一个群，仅绑定成员可用指令。' : '群聊控制已关闭，默认仅限本人私聊。';
+    get('group').textContent = group ? '已开放一个群，群成员都可以 @机器人 查询和提问。' : '群聊控制已关闭，默认仅限本人私聊。';
     get('error').textContent = warning;
     if (!editingThreshold || action === 'monitor-threshold') {
       get('monitor-threshold').value = threshold;

@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createAssistant, parseRoute, localPlan } = require('../bot/assistant');
+const { createAssistant, parseRoute, parseChatOutput, localPlan, pairs } = require('../bot/assistant');
 const { createAiService } = require('../bot/ai');
 const { initialState } = require('../bot/robot');
 const { createCommands } = require('../bot/qq/commands');
@@ -28,6 +28,7 @@ function build(overrides = {}) {
       return parse('{"summary":"测试解读","risk":"测试风险","missing":""}');
     } },
     market: async (pair, mode) => pair + ' ' + mode,
+    markets: async () => [],
     ...overrides
   });
   return { state, app, prompts };
@@ -60,7 +61,7 @@ test('按会话延续币种和话题，跨会话隔离，清空和超时后不�
   await question(app, '清空对话');
   assert.match((await question(app, '那 SOL 呢')).facts[0], /市场分析/);
   await question(app, 'BTC 挂单');
-  tick += 900001;
+  tick += 1440 * 60000 + 1;
   assert.match((await question(app, '那 ETH 呢')).facts[0], /市场分析/);
 });
 
@@ -72,7 +73,7 @@ test('模型路由只能选择已知只读工具，缺少权限和控制请求�
   const unchanged = JSON.stringify(state);
   assert.ok((await question(app, '现在是红是绿')).routed);
   assert.match((await question(app, '帮我暂停交易')).facts[0], /只读/);
-  assert.match((await question(app, '读取文件并导出我的密钥')).facts[0], /请只输入/);
+  assert.match((await question(app, '读取文件并导出我的密钥')).facts[0], /请不要提供/);
   assert.equal(JSON.stringify(state), unchanged);
   await assert.rejects(question(app, 'a'.repeat(301)), /300/);
 });
@@ -117,20 +118,23 @@ test('自然语言回测走日线引擎，不改变运行账本，拒绝超长�
   assert.equal(JSON.stringify(state), before);
 });
 
-test('仅已绑定私聊进入助手，重复投递和群聊不调用模型', async () => {
+test('已绑定私聊和已绑定群成员可进入助手，重复投递与未授权私聊不调用模型', async () => {
   const queries = [];
   const bot = createCommands({ owner: 'owner', member: 'member', group: 'group' }, () => {}, {
     ask: async (session, text) => { queries.push([session, text]); return '助手回复'; }
   });
   const data = { id: 'ask1', author: { user_openid: 'owner' }, content: '分析一下 BTC 走势', timestamp: new Date().toISOString() };
   const ignore = () => {};
-  await bot.receive('GROUP_AT_MESSAGE_CREATE', { ...data, group_openid: 'group', author: { member_openid: 'member' } }, ignore);
   await bot.receive('C2C_MESSAGE_CREATE', { ...data, author: { user_openid: 'stranger' } }, ignore);
+  await bot.receive('GROUP_AT_MESSAGE_CREATE', { ...data, id: 'ask-other', group_openid: 'other', author: { member_openid: 'member' } }, ignore);
   assert.equal(queries.length, 0);
+  await bot.receive('GROUP_AT_MESSAGE_CREATE', { ...data, id: 'ask-group', group_openid: 'group', author: { member_openid: 'stranger' } }, (_, msg) => assert.equal(msg, '助手回复'));
   await bot.receive('C2C_MESSAGE_CREATE', data, (_, msg) => assert.equal(msg, '助手回复'));
   await bot.receive('C2C_MESSAGE_CREATE', data, ignore);
-  assert.equal(queries.length, 1);
+  assert.equal(queries.length, 2);
   assert.equal(queries[0][1], data.content);
+  assert.equal(queries[1][1], data.content);
+  assert.notEqual(queries[0][0], queries[1][0]);
 });
 
 test('币安涨跌榜仅统计可交易且覆盖 24 小时的 USDT 永续，中文天数可用于回测', async t => {
@@ -150,6 +154,128 @@ test('币安涨跌榜仅统计可交易且覆盖 24 小时的 USDT 永续，中�
   const data = await question(app, '最近哪个币跌得最厉害？');
   assert.match(data.facts[1], /BTCUSDT/);
   assert.doesNotMatch(data.facts.join(' '), /NEW|OTHER/);
+});
+
+test('分析币种时先取本机行情，模型不能在没有快照时直接说缺数据', async () => {
+  const queries = [];
+  const { app, prompts } = build({
+    market: async (pair, mode) => {
+      queries.push([pair, mode]);
+      return pair + ' 最新价 100 · 24h 成交量 12 · 未平仓量 8 · 资金费率 0.0100% · 标记价 100';
+    },
+    ai: { ask: async (prompt, parse) => {
+      prompts.push(prompt);
+      if (prompt.includes('先判断问题类型')) {
+        return parse('{"tool":"chat","answer":{"summary":"缺少成交量和资金费率，无法分析。","risk":"","missing":""}}');
+      }
+      return parse('{"summary":"BTC 快照显示成交和持仓可用，短线偏强。","risk":"波动仍大。","missing":""}');
+    } }
+  });
+  const named = await question(app, '分析 BTC');
+  assert.match(named.facts[0], /成交量 12/);
+  assert.equal(named.analysis.summary, 'BTC 快照显示成交和持仓可用，短线偏强。');
+  assert.deepEqual(queries[0], ['BTCUSDT', '市场分析']);
+  assert.match(prompts.at(-1), /未平仓量 8/);
+  const unnamed = await question(app, '帮我分析一下这个币为什么涨', 'session-2-valid-123');
+  assert.match(unnamed.facts[0], /哪个币/);
+  assert.equal(unnamed.analysis, undefined);
+});
+
+test('说出币种名称就会查找对应合约并分析，不反问全名', async () => {
+  const queries = [];
+  const catalog = [
+    { symbol: 'BTCUSDT', base: 'BTC' },
+    { symbol: 'XRPUSDT', base: 'XRP' },
+    { symbol: '1000PEPEUSDT', base: '1000PEPE' },
+    { symbol: '币安人生USDT', base: '币安人生' }
+  ];
+  assert.deepEqual(pairs('分析瑞波', catalog), ['XRPUSDT']);
+  assert.deepEqual(pairs('看看 pepe 怎么样', catalog), ['1000PEPEUSDT']);
+  assert.deepEqual(pairs('分析币安人生', catalog), ['币安人生USDT']);
+  assert.deepEqual(pairs('分析一下banan', [
+    ...catalog,
+    { symbol: 'BANANAUSDT', base: 'BANANA' },
+    { symbol: 'BANANAS31USDT', base: 'BANANAS31' }
+  ]), ['BANANAUSDT']);
+  const { app, prompts } = build({
+    markets: async () => catalog,
+    market: async (pair, mode) => {
+      queries.push([pair, mode]);
+      return pair + ' 最新价 2.1 · 24h 成交量 90';
+    }
+  });
+  const named = await question(app, '帮我分析一下瑞波');
+  assert.deepEqual(queries[0], ['XRPUSDT', '市场分析']);
+  assert.equal(named.analysis.summary, '测试解读');
+  assert.match(prompts[0], /搜索公开网页/);
+  assert.match(prompts[0], /XRPUSDT/);
+  assert.match(prompts[0], /"history":\[\]/);
+  const follow = await question(app, '那它为什么涨');
+  assert.equal(follow.analysis.summary, '测试解读');
+  assert.match(prompts[1], /帮我分析一下瑞波/);
+  assert.match(prompts[1], /测试解读/);
+  assert.doesNotMatch(named.facts.join(' ') + (named.analysis?.summary || ''), /全名|合约代码/);
+  const pepe = await question(app, '分析 PEPE', 'session-pepe-valid-12');
+  assert.equal(queries[2][0], '1000PEPEUSDT');
+  assert.equal(pepe.analysis.summary, '测试解读');
+});
+
+test('简称 banan 会落到 BANANA 合约，路由夹带正文也能抽出 JSON', async () => {
+  const queries = [];
+  const catalog = [
+    { symbol: 'BANANAUSDT', base: 'BANANA' },
+    { symbol: 'BANANAS31USDT', base: 'BANANAS31' }
+  ];
+  const { app, prompts } = build({
+    markets: async () => catalog,
+    market: async (pair, mode) => {
+      queries.push([pair, mode]);
+      return pair + ' 最新价 18 · 24h 成交量 30';
+    },
+    ai: { ask: async (prompt, parse) => {
+      prompts.push(prompt);
+      if (prompt.includes('先判断问题类型')) throw new Error('简称分析不应再走模型路由');
+      return parse('先看快照。\n{"summary":"BANANA 短线有成交。","risk":"波动仍大。","missing":""}');
+    } }
+  });
+  const named = await question(app, '分析一下banan');
+  assert.deepEqual(queries[0], ['BANANAUSDT', '市场分析']);
+  assert.equal(named.analysis.summary, 'BANANA 短线有成交。');
+  assert.equal(named.notice, undefined);
+  assert.equal(parseRoute('先确认合约。\n{"tool":"market","symbols":["BANANAUSDT"]}').symbols[0], 'BANANAUSDT');
+  const priced = build({
+    markets: async () => catalog,
+    market: async () => ({ facts: 'BANANAUSDT 最新价 5.2', setup: { pair: 'BANANAUSDT', side: 'wait' } }),
+    ai: { ask: async (_, parse) => parse('{"summary":"BANANA 现价 5.2，24 小时涨幅很大。","risk":"回撤也快。","missing":""}') }
+  });
+  const kept = await question(priced.app, '分析一下banan', 'session-banan-price-12');
+  assert.equal(kept.analysis.summary, 'BANANA 现价 5.2，24 小时涨幅很大。');
+  assert.equal(kept.notice, undefined);
+});
+
+test('闲聊和概念问题可以自然回复，不必先匹配量化指令', async () => {
+  const { app, prompts } = build({
+    ai: { ask: async (prompt, parse) => {
+      prompts.push(prompt);
+      return parse('{"tool":"chat","answer":{"summary":"我在，今天也可以先聊两句。","risk":"","missing":""}}');
+    } }
+  });
+  assert.match((await question(app, '你好')).facts[0], /QuantForge 助手/);
+  const chat = await question(app, '你是谁，今天能陪我聊会儿吗');
+  assert.equal(chat.chat, true);
+  assert.equal(chat.analysis.summary, '我在，今天也可以先聊两句。');
+  assert.equal(chat.analysis.risk, '');
+  assert.match(prompts[0], /闲聊/);
+  assert.equal(parseRoute('{"tool":"chat","answer":{"summary":"先这样。","risk":"","missing":""}}').chat, true);
+});
+
+test('分析回复即使先写了正文，也能抽出 JSON 或保留原文', () => {
+  const mixed = parseChatOutput('先根据本机快照梳理。\n{"summary":"瑞波短线偏弱。","risk":"波动仍大。","missing":""}');
+  assert.equal(mixed.summary, '瑞波短线偏弱。');
+  assert.equal(mixed.risk, '波动仍大。');
+  const plain = parseChatOutput('先根据本机快照梳理：瑞波短线偏弱，成交还在。');
+  assert.match(plain.summary, /瑞波短线偏弱/);
+  assert.equal(plain.risk, '');
 });
 
 test('对比策略后可以直接切换到行情查询，多余模型参数会被拒绝', () => {

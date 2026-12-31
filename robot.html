@@ -35,8 +35,10 @@
         <h2 class="sr-only">监控设置</h2>
         <form id="settings">
           <fieldset id="inputs">
+            <p id="universe-note" class="source-hint">AI 短线开单范围：币安全部可交易的 USDT 永续合约。每轮先按成交额、波动和下单门槛筛选候选，再交给模型判断方向。</p>
+            <input name="universe" type="hidden" value="all">
             <button id="search-market" type="button" class="button secondary search-market">搜索并选择合约</button>
-            <details class="method advanced-settings">
+            <details class="method advanced-settings" id="watchlist">
               <summary id="selected-symbols">已选合约</summary>
               <label class="source-field">编辑合约代码（最多 10 个）<input name="symbols" type="text" required maxlength="340" spellcheck="false"></label>
             </details>
@@ -86,6 +88,7 @@
           <p id="account-change" class="hint" hidden>币种或模拟参数已改变。启动时会归档原账本并创建新账本。</p>
           <p id="risk-status" class="hint" role="status"></p>
           <button id="toggle" type="submit" class="button primary">启动模拟盘</button>
+          <button id="reset-paper" type="button" class="button secondary">清空模拟单并重新开始</button>
           <p role="alert" class="status error" id="problem"></p>
         </form>
         <details class="channels">
@@ -147,10 +150,10 @@
           </div>
           <form id="ask-form">
             <label class="sr-only" for="question">向量化助手提问</label>
-            <input type="text" id="question" required maxlength="300" autocomplete="off" placeholder="问行情、持仓、回测，或接着追问…">
+            <input type="text" id="question" required maxlength="300" autocomplete="off" placeholder="随便问问，或问行情、持仓、回测…">
             <button id="ask" class="button primary" type="submit">发送 ↑</button>
           </form>
-          <p class="source-hint">只读查询 · 复杂问题和分析会将问题及必要数据发给已配置的模型。请勿输入密钥。</p>
+          <p class="source-hint">可以闲聊，也可以问行情和持仓。复杂问题会发给已配置的模型。请勿输入密钥。</p>
         </section>
         <section class="panel">
           <div class="panel-heading"><div><h2>行情与持仓</h2><p id="last-scan"></p></div></div>
@@ -207,7 +210,7 @@
         </section>
         <details class="panel assumptions">
           <summary>信号与模拟规则</summary>
-          <p>AI 短线模式共用一个模拟账户，每笔最多 10% 总权益，1 倍杠杆，独立仓位预算。每分钟检查止盈和风控限制，净盈利含开平仓手续费、滑点和资金费。空仓时根据新收盘 5 分钟行情向模型请求方向，模型不可用时跳过开仓。</p>
+          <p>AI 短线模式共用一个模拟账户，开单范围覆盖币安全部可交易的 USDT 永续合约。每笔最多 10% 总权益，1 倍杠杆，独立仓位预算。每分钟检查止盈和风控限制，净盈利含开平仓手续费、滑点和资金费。空仓时先从全市场筛选候选，再根据新收盘 5 分钟行情向模型请求方向，模型不可用时跳过开仓。</p>
           <p>风控每分钟随行情检查，成交可能超出设定值。单日亏损按日初总权益计算，回撤按总权益峰值计算，两者都含浮动盈亏。熔断后缺报价的仓位会等待新行情再平仓。日亏达限需等到下一日手动恢复，回撤熔断后手动恢复会重设权益峰值。</p>
           <p>首次运行根据最近一根已收盘日线判断方向，以当前行情计入模拟成交。之后每个 UTC 交易日最多处理一次新信号。开仓持有在多空切换模式下默认做多。</p>
           <p>日线策略下每个币种使用独立虚拟资金，按实际资金费记录结算。强平按轮询到的标记价及结算价估算，可能遗漏两次轮询间的波动。强平后该币种停止开仓。</p>

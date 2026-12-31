@@ -67,10 +67,15 @@ function updateFields() {
   get('short-period').textContent = strategy === 'sma' ? '快线周期' : '退出通道';
   get('long-period').textContent = strategy === 'sma' ? '慢线周期' : '入场通道';
   fields.fast.disabled = fields.slow.disabled = get('periods').hidden;
+  get('universe-note').hidden = !scalp;
+  get('search-market').hidden = scalp;
+  get('watchlist').hidden = scalp;
+  fields.symbols.required = !scalp;
+  if (fields.universe) fields.universe.value = scalp ? 'all' : 'watch';
   if (!state) return;
   const values = settings();
-  get('selected-symbols').textContent = values.symbols.length
-    ? values.symbols.join('、') : '尚未选择合约';
+  get('selected-symbols').textContent = scalp ? '币安全部 USDT 永续'
+    : values.symbols.length ? values.symbols.join('、') : '尚未选择合约';
   const changed = Object.keys(values).some(key => key !== 'threshold' && !Object.hasOwn(state.riskDefaults?.daily || {}, key) &&
     JSON.stringify(values[key]) !== JSON.stringify(state.settings[key]));
   get('account-change').hidden = !state.lastScan || !changed;
@@ -81,9 +86,11 @@ function settings() {
   for (const key of Object.keys(state.settings)) {
     if (key === 'definition') continue;
     const field = fields.namedItem(key);
+    if (!field) continue;
     values[key] = field.type === 'number' ? field.valueAsNumber : field.value;
   }
   values.symbols = values.symbols.toUpperCase().trim().split(/[，,\s]+/).filter(Boolean);
+  values.universe = values.strategy === 'ai_scalp' ? 'all' : 'watch';
   if (definitions.has(values.strategy)) {
     values.definition = definitions.get(values.strategy);
     values.strategy = 'custom';
@@ -95,7 +102,19 @@ function renderPositions() {
   const table = get('positions');
   table.replaceChildren();
   get('reasons').replaceChildren();
-  for (const symbol of state.settings.symbols) {
+  const symbols = state.settings.universe === 'all'
+    ? Object.keys(state.positions).sort((a, b) =>
+      Number(Boolean(state.positions[b]?.account.units)) - Number(Boolean(state.positions[a]?.account.units)) || a.localeCompare(b))
+    : state.settings.symbols;
+  if (!symbols.length) {
+    const row = table.insertRow();
+    const empty = row.insertCell();
+    empty.colSpan = 6;
+    empty.textContent = state.settings.universe === 'all'
+      ? (state.running ? '正在从币安全市场筛选可开仓合约' : '启动后将扫描币安全部 USDT 永续')
+      : (state.running ? '等待行情' : '等待启动');
+  }
+  for (const symbol of symbols) {
     const row = table.insertRow();
     const position = state.positions[symbol];
     row.insertCell().textContent = symbol;
@@ -198,7 +217,7 @@ function renderAi() {
     : '本机查询模式 · 未启用真实模型';
   list.replaceChildren();
   get('ai-status').textContent = info.enabled
-    ? `已开启 · 今日尝试 ${info.attempts || 0}/${info.dailyLimit || 10} 次 · 群通知${info.notify ? '开启' : '关闭'}`
+    ? `已开启 · 今日尝试 ${info.attempts || 0}/${info.dailyLimit || 100} 次 · 群通知${info.notify ? '开启' : '关闭'}`
     : '默认关闭。开启后仅解释涨跌提醒和策略信号，不参与交易决策。';
   const results = info.results || [];
   if (!results.length) {
@@ -411,6 +430,7 @@ function render(data) {
   get('state').dataset.running = String(data.running);
   get('toggle').textContent = data.running ? '暂停机器人' : data.risk?.halted ? '手动恢复模拟盘' : '启动模拟盘';
   get('toggle').disabled = !data.running && (data.busy || data.risk?.pending?.length > 0);
+  get('reset-paper').disabled = data.busy || data.risk?.pending?.length > 0;
   get('inputs').disabled = data.running;
   get('channels').textContent = ['站内告警', ...data.channels].join(' · ');
   const shared = data.portfolio;
@@ -431,7 +451,9 @@ function render(data) {
     loadStrategies(data.settings.definition);
     for (const [key, value] of Object.entries(data.settings)) {
       if (key === 'definition') continue;
-      fields.namedItem(key).value = key === 'symbols' ? value.join(', ') : value;
+      const field = fields.namedItem(key);
+      if (!field) continue;
+      field.value = key === 'symbols' ? value.join(', ') : value;
     }
     updateFields();
   }
@@ -507,6 +529,19 @@ form.addEventListener('submit', async event => {
     get('toggle').disabled = !state.running && (state.busy || state.risk?.pending?.length > 0);
   }
 });
+get('reset-paper').onclick = async () => {
+  if (changing || !confirm('将归档当前模拟账本，清空持仓和盈亏后按当前策略重新开始。确定吗？')) return;
+  changing = true;
+  get('reset-paper').disabled = true;
+  try {
+    if (state.running) await refresh('/pause');
+    await refresh('/reset');
+    if (!state.running) await refresh('/start');
+  } finally {
+    changing = false;
+    get('reset-paper').disabled = state.busy || state.risk?.pending?.length > 0;
+  }
+};
 get('filter').addEventListener('change', () => {
   visibleCount = 20;
   renderEvents();
@@ -562,9 +597,9 @@ async function restoreChat() {
       body: JSON.stringify({ session }), signal: AbortSignal.timeout(5000)
     });
     if (!response.ok || asking || chat.childElementCount) return;
-    const { turns, ttlMinutes, warning } = await response.json();
+    const { turns, ttlMinutes, maxTurns, warning } = await response.json();
     if (asking || chat.childElementCount) return;
-    get('chat-memory').textContent = '本机保留最近 10 轮摘要，闲置 ' + ttlMinutes + ' 分钟后自动清除。';
+    get('chat-memory').textContent = '本机保留最近 ' + (maxTurns || 24) + ' 轮摘要，闲置 ' + ttlMinutes + ' 分钟后自动清除。';
     for (const turn of turns) {
       message('你 · ' + dateTime(turn.time), turn.question, 'user');
       message('历史摘要', turn.summary || '已查询 ' + turn.topic + '，请重新查询最新数据。', 'facts');
@@ -596,7 +631,7 @@ async function askAssistant(content) {
     message('你', content, 'user');
     question.value = '';
   }
-  const pending = message('QuantForge', clear ? '正在清除上下文…' : '正在核对数据，请稍候…', 'pending');
+  const pending = message('QuantForge', clear ? '🧹 正在清除上下文…' : '💭 正在核对数据，请稍候…', 'pending');
   try {
     const response = await fetch('/api/assistant', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -605,12 +640,13 @@ async function askAssistant(content) {
     const data = await response.json();
     if (!response.ok) { message('未完成', data.error, 'warning'); return; }
     if (clear) chat.replaceChildren();
-    if (data.facts.length) message(data.routed ? 'AI 识别 · 本机查询' : '本机查询', data.facts.join('\n'), 'facts');
+    if (data.facts.length) message(data.routed ? '🤖 AI 识别 · 本机查询' : '📊 本机查询', data.facts.join('\n'), 'facts');
     if (data.analysis) {
       const { summary, risk, missing } = data.analysis;
-      message('AI 解读', [summary, '风险 · ' + risk, missing && '缺少信息 · ' + missing].filter(Boolean).join('\n'), 'analysis');
+      if (data.chat || !risk) message('💬 助手', [summary, missing && '🔎 补充 · ' + missing].filter(Boolean).join('\n'), 'analysis');
+      else message('💡 AI 解读', [summary, '⚠️ 风险 · ' + risk, missing && '🔎 缺少信息 · ' + missing].filter(Boolean).join('\n'), 'analysis');
     }
-    if (data.notice) message('提示', data.notice, 'warning');
+    if (data.notice) message('ℹ️ 提示', data.notice, 'warning');
     for (const setup of data.setups || []) {
       const item = message(setup.title, setup.detail, 'setup ' + setup.side);
       if (setup.expiresAt) {

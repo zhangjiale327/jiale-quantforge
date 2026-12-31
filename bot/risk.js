@@ -77,7 +77,7 @@ function portfolioGuard(state, time) {
     const equity = totalEquity(updated);
     risk = updateRisk(risk, equity, time);
     if (reason) {
-      const pending = state.settings.symbols.filter(s => updated.positions[s]?.account.units);
+      const pending = Object.keys(updated.positions).filter(s => updated.positions[s]?.account.units);
       if (!risk.halted) {
         events.push({ type: 'risk', risk: reason.code, symbol: '组合', time, equity,
           message: '风控熔断 · ' + reason.message + '，已暂停开仓' +

@@ -3,9 +3,10 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { initialState, scan, restoreState, startState, scalpDefaults } = require('./robot.js');
+const { initialState, scan, restoreState, startState, resetState, scalpDefaults } = require('./robot.js');
 const { riskDefaults, resumeBlock } = require('./risk.js');
 const { makeChannels, notificationText } = require('./notify.js');
+const { tradeNotices } = require('./trade-notice.js');
 const { createDecisionStore, replay } = require('./decisions');
 const { createAiService } = require('./ai.js');
 const { marketRequest } = require('./market-service');
@@ -78,6 +79,14 @@ async function tick() {
     save(updated);
     decisions.save(audit.record, true);
     if (!updated.portfolio) ai.consider({ previous, updated, events });
+    const notices = tradeNotices(events);
+    if (notices.length) {
+      await fetch('http://127.0.0.1:8769/notify', {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: notices.join('\n\n').slice(0, 1800) }),
+        signal: AbortSignal.timeout(8000), redirect: 'error'
+      }).catch(() => {});
+    }
     if (!events.length || !channels.length) return;
 
     const outcomes = await Promise.allSettled(channels.map(channel => channel.send(notificationText(events))));
@@ -102,21 +111,32 @@ function runTick() {
   });
 }
 
+function archiveLedger() {
+  if (fs.existsSync(stateFile)) {
+    fs.copyFileSync(stateFile, path.join(dataDir, 'paper-' + Date.now() + '.json'), fs.constants.COPYFILE_EXCL);
+  }
+}
+
 function start(settings) {
   if (state.running || busy) throw new Error('当前轮询尚未停止。');
   const { changed, next } = startState(state, settings);
-  if (changed && fs.existsSync(stateFile)) {
-    fs.copyFileSync(stateFile, path.join(dataDir, 'paper-' + Date.now() + '.json'), fs.constants.COPYFILE_EXCL);
-  }
+  if (changed) archiveLedger();
   if (changed) ai.discard();
   save(next);
   runTick();
 }
 
+function reset(settings) {
+  if (busy) throw new Error('当前轮询尚未停止。');
+  archiveLedger();
+  ai.discard();
+  save(resetState(state, settings || state.settings));
+}
+
 function status() {
   return {
     ...state, busy, riskDefaults, resumeBlock: resumeBlock(state), nextScan: shouldScan() ? nextScan : null,
-    channels: channels.map(channel => channel.name), ai: ai.snapshot(), decisions: decisions.status()
+    channels: [...channels.map(channel => channel.name), 'QQ 开平仓通知'], ai: ai.snapshot(), decisions: decisions.status()
   };
 }
 
@@ -208,6 +228,11 @@ async function handle(request, response) {
     if (pathname === '/api/robot/pause') {
       save({ ...state, running: false });
       ai.discard();
+      return json(response, 200, status());
+    }
+    if (pathname === '/api/robot/reset') {
+      const data = JSON.parse(Buffer.concat(buffers).toString('utf8') || '{}');
+      reset(data.settings || state.settings);
       return json(response, 200, status());
     }
   }

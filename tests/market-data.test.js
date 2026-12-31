@@ -68,11 +68,17 @@ test('币安按时间整理持仓量，处理单接口错误，深度按价格�
     if (url.pathname.endsWith('takerlongshortRatio')) return Response.json([{ timestamp: now, buyVol: '1', sellVol: '3' }]);
     if (url.pathname.endsWith('depth')) return Response.json({ bids: [[95, 2], [97, 4]], asks: [[102, 1]], T: now });
     if (url.pathname.endsWith('premiumIndex')) return new Response('', { status: 451 });
+    if (url.pathname.endsWith('ticker/24hr')) return Response.json({
+      lastPrice: '100', priceChangePercent: '1.5', volume: '12', quoteVolume: '1200',
+      highPrice: '110', lowPrice: '90', closeTime: now
+    });
     if (url.pathname.endsWith('openInterest')) return Response.json({ openInterest: '12', time: now });
     return Response.json([{ timestamp: now, longAccount: '0.4', shortAccount: '0.6' }]);
   });
   const data = await api.binance('BTC');
   assert.deepEqual(Object.keys(data.errors), ['price']);
+  assert.equal(data.ticker.last, 100);
+  assert.equal(data.ticker.quote, 1200);
   assert.equal(data.positions[0].long, 0.4);
   assert.equal(data.book.bids[0].price, 97);
   assert.equal(data.book.bids[1].total, 6);

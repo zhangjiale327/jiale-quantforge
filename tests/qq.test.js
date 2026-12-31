@@ -41,20 +41,22 @@ function fixture(binding = { owner: 'owner' }) {
   return { send, commands, calls, saved, state, expire() { time += 121000; } };
 }
 
-test('QQ 只处理本人的新文本，重复、群全量、非授权和过期消息无回复', async () => {
+test('QQ 只处理本人的新文本，重复、未@的群全量、非授权和过期消息无回复', async () => {
   const { send, calls } = fixture();
   for (const options of [{ sender: 'outsider' }, { group: 'group' }, { type: 'GROUP_MESSAGE_CREATE' },
+    { type: 'GROUP_MESSAGE_CREATE', group: 'group', mentions: [{ is_you: false }] },
     { author: { user_openid: 'owner', bot: true } }, { message_type: 104 }, { timestamp: '2020-01-01' },
     { timestamp: undefined }, { author: {} }]) assert.equal(await send('状态', options), undefined);
   assert.equal(calls.length, 0);
   assert.match(await send('/状态 ', { id: 'same' }), /运行中/);
   assert.equal(await send('状态', { id: 'same' }), undefined);
-  assert.match(await send('持仓'), /空 1 .*10012.00/);
-  assert.match(await send('收益'), /12.00 USDT（0.12%）/);
-  assert.match(await send('行情'), /123 USDT · 24h 2.50%/);
+  assert.match(await send('持仓'), /空 1[\s\S]*10012.00/);
+  assert.match(await send('收益'), /\+12.00 USDT（\+0.12%）/);
+  assert.match(await send('行情'), /123 USDT[\s\S]*24h\s+\+2.50%/);
+  assert.match(await send('状态'), /当前持仓[\s\S]*BTCUSDT/);
   assert.match(await send('策略'), /20 \/ 60/);
   assert.match(await send('实盘买入'), /模拟盘指令/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
 });
 
 test('扫码未返回用户标识时必须先私聊输入本机绑定码，群授权一次有效且可撤销', async () => {
@@ -68,10 +70,14 @@ test('扫码未返回用户标识时必须先私聊输入本机绑定码，群�
   assert.equal(commands.pair(), undefined);
   assert.equal(saved[0].owner, 'owner');
   assert.match(await send('绑定群'), /绑定群 12345678/);
-  assert.match(await send('绑定群 12345678', group), /群聊已绑定/);
+  assert.match(await send('绑定群 00000000', group), /口令不正确/);
+  assert.match(await send('「绑定群 12345678」', group), /群聊已绑定/);
   assert.equal(await send('绑定群 12345678', { group: 'g2' }), undefined);
-  assert.equal(await send('状态', { ...group, sender: 'stranger' }), undefined);
+  assert.match(await send('状态', { ...group, sender: 'stranger' }), /运行中/);
   assert.match(await send('状态', group), /运行中/);
+  assert.match(await send('<@bot> 状态', {
+    ...group, type: 'GROUP_MESSAGE_CREATE', mentions: [{ id: 'bot', is_you: true }]
+  }), /运行中/);
   assert.match(await send('解绑群'), /关闭/);
   assert.equal(await send('状态', group), undefined);
 });
@@ -99,6 +105,24 @@ test('暂停和恢复需要同一会话的有效确认码，状态改变或重�
   assert.deepEqual(calls.filter(c => c.action), [
     { action: '/pause', settings: undefined }, { action: '/start', settings: state.settings }
   ]);
+});
+
+test('慢回复先发思考中，快回复只发最终结果', async () => {
+  const replies = [];
+  const commands = createCommands({ owner: 'owner' }, () => {}, {
+    thinkMs: 30,
+    ask: async () => {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      return '分析完成';
+    }
+  });
+  const data = { id: 'slow', content: '分析一下今天心情', timestamp: new Date().toISOString(), author: { user_openid: 'owner' } };
+  await commands.receive(dm, data, (_, text) => { replies.push(text); });
+  assert.deepEqual(replies, ['💭 思考中，请稍等…', '分析完成']);
+  const fast = [];
+  await commands.receive(dm, { ...data, id: 'fast', content: '帮助' }, (_, text) => { fast.push(text); });
+  assert.equal(fast.length, 1);
+  assert.match(fast[0], /模拟盘指令/);
 });
 
 test('QQ 官方鉴权、订阅、被动回复、令牌刷新和拒绝无权限的重连', async t => {
@@ -132,15 +156,54 @@ test('QQ 官方鉴权、订阅、被动回复、令牌刷新和拒绝无权限�
   const data = { id: 'message', content: '帮助', timestamp: new Date().toISOString(), author: { user_openid: 'person' } };
   socket.receive({ op: 0, s: 2, t: dm, d: data });
   socket.receive({ op: 0, s: 3, t: at, d: { ...data, group_openid: 'g', author: { member_openid: 'm' } } });
+  socket.receive({
+    op: 0, s: 4, t: 'GROUP_MESSAGE_CREATE',
+    d: { ...data, id: 'full', content: '<@bot> 帮助', group_openid: 'g', author: { member_openid: 'm' }, mentions: [{ id: 'bot', is_you: true }] }
+  });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.deepEqual(calls[0], calls[1]);
   assert.match(calls[1].url, /users\/person\/messages$/);
   assert.match(calls[2].url, /groups\/g\/messages$/);
+  assert.match(calls[3].url, /groups\/g\/messages$/);
   assert.equal(calls[2].body.msg_id, 'message');
   assert.equal(calls[2].body.msg_seq, 1);
+  assert.equal(calls[3].body.msg_id, 'full');
   socket.onclose({ code: 4014 });
   assert.deepEqual(statuses, ['connecting', 'online', 'error']);
+});
+
+test('同一条消息的多次被动回复会递增 msg_seq', async t => {
+  let socket;
+  const calls = [];
+  class Socket {
+    constructor(url) { assert.equal(url, 'wss://api.bot.qq.com/websocket/'); socket = this; }
+    send() {}
+    receive(event) { this.onmessage({ data: JSON.stringify(event) }); }
+    close() {}
+  }
+  const stop = connect({ appId: '1', appSecret: 'fake' }, async (_type, _data, reply) => {
+    await reply({ sender: 'person', id: 'twice' }, '思考中，请稍等…');
+    await reply({ sender: 'person', id: 'twice' }, '分析完成');
+  }, () => {}, {
+    Socket,
+    request: async (url, init) => {
+      if (url.endsWith('getAppAccessToken')) return Response.json({ access_token: 'token-seq', expires_in: '7200' });
+      if (url.endsWith('/gateway')) return Response.json({ url: 'wss://api.bot.qq.com/websocket/' });
+      calls.push(JSON.parse(init.body));
+      return Response.json({ id: 'sent' });
+    }
+  });
+  t.after(stop);
+  await new Promise(resolve => setImmediate(resolve));
+  socket.receive({ op: 10, d: { heartbeat_interval: 45000 } });
+  socket.receive({ op: 0, s: 1, t: 'READY', d: { session_id: 'session-2' } });
+  socket.receive({
+    op: 0, s: 2, t: dm,
+    d: { id: 'twice', content: '分析 BTC', timestamp: new Date().toISOString(), author: { user_openid: 'person' } }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(item => [item.msg_seq, item.content]), [[1, '思考中，请稍等…'], [2, '分析完成']]);
 });
 
 test('QQ 扫码取消后拒绝迟到的授权，本机凭证文件受限，状态接口不包含密钥', async t => {

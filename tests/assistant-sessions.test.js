@@ -32,6 +32,7 @@ test('重启后恢复话题和币种，重新查询行情，清空仅删除对�
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /browser-fake|临时报价|12345/);
   app = build(dataDir, { market: async (pair, mode) => pair + ' ' + mode + ' 新报价' });
   assert.equal(app.history(id).turns[0].question, 'BTC 清算地图');
+  assert.match(app.history(id).turns[0].summary, /已查询 BTCUSDT/);
   assert.equal((await query(app, '那 ETH 呢')).facts[0], 'ETHUSDT 清算地图 新报价');
   assert.equal((await query(app, '那 ETH 呢', other)).facts[0], 'ETHUSDT 挂单 新报价');
   await query(app, '清空对话');
@@ -59,6 +60,9 @@ test('重启后概念追问保留上一轮模型摘要，拒绝保存被拦截�
   await query(restarted, '如何理解这种差异');
   assert.equal(prompts[1].last, '什么是滑点');
   assert.match(prompts[1].reply, /成交价和预期/);
+  assert.equal(prompts[1].history.length, 1);
+  assert.equal(prompts[1].history[0].question, '什么是滑点');
+  assert.match(prompts[1].history[0].reply, /成交价和预期/);
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /fake_password|直接帮我/);
 });
 
@@ -68,17 +72,19 @@ test('按最后一次有效提问计算闲置时间，读取历史不续期，�
   const now = () => time;
   const app = build(dataDir, { now });
   await query(app, 'SOL 挂单');
-  time += 899999;
+  time += 1440 * 60000 - 1;
   assert.equal(app.history(id).turns.length, 1);
+  assert.equal(app.history(id).ttlMinutes, 1440);
+  assert.equal(app.history(id).maxTurns, 24);
   time++;
   assert.deepEqual(build(dataDir, { now }).history(id).turns, []);
   assert.equal(JSON.parse(fs.readFileSync(file)).entries.length, 0);
-  const long = build(dataDir, { now, ttlMinutes: '1440' });
-  await query(long, 'ETH 清算地图');
-  time += 3600000;
-  assert.equal(long.history(id).turns.length, 1);
-  time += 23 * 3600000;
-  long.prune();
+  const short = build(dataDir, { now, ttlMinutes: '15' });
+  await query(short, 'ETH 清算地图');
+  time += 899999;
+  assert.equal(short.history(id).turns.length, 1);
+  time++;
+  short.prune();
   assert.equal(JSON.parse(fs.readFileSync(file)).entries.length, 0);
 });
 
@@ -88,12 +94,14 @@ test('会话和摘要数量有上限，读取不暴露内部对象，无效记�
   const plan = { tool: 'liquidation', symbols: ['BTCUSDT'] };
   for (let i = 0; i < 101; i++) memory.remember(id + i, plan, 'q' + i, {});
   assert.equal(memory.get(id + '0'), null);
-  for (let i = 0; i < 12; i++) memory.remember(id, plan, 'q' + i, {});
+  for (let i = 0; i < 26; i++) memory.remember(id, plan, 'q' + i, {});
   const turns = memory.history(id).turns;
-  assert.equal(turns.length, 10);
+  assert.equal(turns.length, 24);
   assert.equal(turns[0].question, 'q2');
-  turns[9].question = '外部修改';
-  assert.equal(memory.get(id).last, 'q11');
+  turns[23].question = '外部修改';
+  assert.equal(memory.get(id).last, 'q25');
+  assert.equal(memory.get(id).history.length, 24);
+  assert.equal(memory.get(id).history[0].question, 'q2');
   const store = createSessions({ dataDir });
   store.remember(id, plan, 'BTC 清算地图', {});
   const saved = JSON.parse(fs.readFileSync(file));

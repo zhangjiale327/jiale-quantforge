@@ -83,8 +83,9 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     const { symbol, side, entry, leverage, liquidation } = data;
     const direction = { long: '多仓', short: '空仓' }[side];
     const lines = ['🔎 核对仓位 · USDT 永续',
-      [symbol || '合约待填', direction || '方向待填', leverage ? leverage + '×' : '杠杆未知'].join(' · '),
-      '开仓均价 ' + (entry || '待填') + ' · 强平价 ' + (liquidation || '未知')];
+      '🪙 ' + [symbol || '合约待填', direction || '方向待填', leverage ? leverage + '×' : '杠杆未知'].join(' · '),
+      '📥 开仓均价 ' + (entry || '待填'),
+      '💥 强平价 ' + (liquidation || '未知')];
     const missing = [...new Set([...['symbol', 'side', 'entry'].filter(k => !data[k]), ...(data.conflicts || [])])];
     if (data.sideInferred) lines.push('⚠️ 方向由图中标记价、强平价和盈亏交叉推算，请重点核对多空。');
     if (missing.length) {

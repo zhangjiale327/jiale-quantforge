@@ -3,6 +3,7 @@
 const { shared, ttl } = require('../market-cache');
 const { listMarkets } = require('../binance');
 const { imbalance } = require('../market-data');
+const { loadFrames } = require('./klines');
 
 const hour = 3600000;
 const minute = 60000;
@@ -22,7 +23,11 @@ async function loadInputs(pair, now) {
       return response.json();
     }, { signal, cacheable: data => hourlyStats(data, until) !== null })
   ]);
-  return { tickSize: markets.find(item => item.symbol === pair)?.tickSize, rows };
+  return {
+    tickSize: markets.find(item => item.symbol === pair)?.tickSize,
+    rows,
+    frames: await loadFrames(pair, now, rows)
+  };
 }
 
 function hourlyStats(rows, until) {

@@ -144,7 +144,14 @@ const MarketIntel = (() => {
     const ratios = history(ratio);
     const jobs = {
       price: ['premiumIndex', {}, item => ({
-        mark: positive(item.markPrice), funding: number(item.lastFundingRate), time: time(item.time)
+        mark: positive(item.markPrice), index: item.indexPrice == null || item.indexPrice === '' ? null : positive(item.indexPrice),
+        funding: number(item.lastFundingRate), nextFunding: Number.isSafeInteger(item.nextFundingTime) ? item.nextFundingTime : null,
+        time: time(item.time)
+      })],
+      ticker: ['ticker/24hr', {}, item => ({
+        last: positive(item.lastPrice), change: number(item.priceChangePercent),
+        volume: number(item.volume, 0), quote: number(item.quoteVolume, 0),
+        high: positive(item.highPrice), low: positive(item.lowPrice), time: time(item.closeTime)
       })],
       interest: ['openInterest', {}, item => ({ qty: number(item.openInterest, 0), time: time(item.time) })],
       book: ['depth', { limit: 100 }, book],

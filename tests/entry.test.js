@@ -81,16 +81,40 @@ test('只请求闭合的小时线，按币安正在交易的永续合约价格�
   });
   const input = await loadInputs('BTCUSDT', now);
   assert.equal(input.tickSize, '0.10');
-  const url = urls.find(item => item.pathname.endsWith('klines'));
-  assert.equal(url.searchParams.get('symbol'), 'BTCUSDT');
-  assert.equal(url.searchParams.get('interval'), '1h');
-  assert.equal(url.searchParams.get('endTime'), String(until - 1));
-  assert.equal(url.searchParams.get('limit'), '60');
+  const hourly = urls.find(item => item.pathname.endsWith('klines') && item.searchParams.get('interval') === '1h');
+  assert.equal(hourly.searchParams.get('symbol'), 'BTCUSDT');
+  assert.equal(hourly.searchParams.get('endTime'), String(until - 1));
+  assert.equal(hourly.searchParams.get('limit'), '60');
+  assert.deepEqual(urls.filter(item => item.pathname.endsWith('klines')).map(item => item.searchParams.get('interval')).sort(),
+    ['1d', '1h', '5m']);
+  assert.equal(input.frames.h1.length, 60);
+});
+
+test('市场分析附带已收盘的多周期 K 线和盘口摘要', async () => {
+  const { klineText } = require('../bot/klines');
+  const text = klineText(candles());
+  assert.match(text, /1小时 近12根已收盘/);
+  assert.match(text, /开 159 高 161 低 157 收 159/);
+  const query = createQuery({
+    binance: async pair => ({
+      ...market(pair),
+      ticker: { last: 159, change: 1.2, volume: 10, quote: 1590, high: 160, low: 150, time: now },
+      interest: { qty: 12, time: now },
+      book: { bids: [{ price: 158, qty: 2 }], asks: [{ price: 159, qty: 1 }], time: now },
+      price: { mark: 159, index: 158.5, funding: 0.0001, nextFunding: now + 3600000, time: now }
+    })
+  }, () => now, async () => candles());
+  const report = await query('BTC', '市场分析', { structured: true });
+  assert.match(report.facts, /1小时 近12根已收盘/);
+  assert.match(report.facts, /买一 158 × 2 · 卖一 159 × 1/);
+  assert.match(report.facts, /下次资金费/);
+  assert.match(report.facts, /指数价 158.5/);
 });
 
 function app(ask, clock = () => now) {
   const query = createQuery({ binance: async pair => market(pair) }, clock, async () => candles());
   const assistant = createAssistant({ market: query, now: clock, ai: { ask },
+    markets: async () => [],
     state: () => { throw new Error('市场分析不应读取账本'); } });
   return question => assistant.respond({ session, question });
 }
@@ -120,9 +144,9 @@ test('助手与 QQ 共用本机参考，模型不能覆盖方向或报价，关�
   let reply;
   await bot.receive('C2C_MESSAGE_CREATE', { author: { user_openid: 'owner' }, content: '分析 BTC',
     id: 'entry', timestamp: new Date().toISOString() }, (_, text) => { reply = text; });
-  assert.match(reply, /^🟢 BTCUSDT · 做多参考\n等待回踩/);
-  assert.match(reply, /🎯 关键价位 · USDT\n入场　148\.7–150\.3\n中心　149\.5\n失效　145\.5\n目标　159\.9/);
-  assert.match(reply, /○ 标记价进入区间\n✓ 5 分钟主动买入占比 > 50%/);
+  assert.match(reply, /^🟢 BTCUSDT · 做多参考\n📍 等待回踩/);
+  assert.match(reply, /🎯 关键价位 · USDT\n➡️ 入场　148\.7–150\.3\n⭕ 中心　149\.5\n🛑 失效　145\.5\n🏁 目标　159\.9/);
+  assert.match(reply, /○ 标记价进入区间\n✅ 5 分钟主动买入占比 > 50%/);
   assert.match(reply, /14:26:00 到期/);
   assert.match(reply, /提示 · 模型离线/);
   assert.match(reply, /未下单/);
@@ -148,7 +172,7 @@ test('分析清算或巨鲸时保留钱包样本，并单独附上币安合约�
     binance: async pair => market(pair),
     sample: async () => ({ wallets: [], total: 1, positions: [], time: now })
   }, () => now, async () => candles());
-  const assistant = createAssistant({ market: query, now: () => now,
+  const assistant = createAssistant({ market: query, now: () => now, markets: async () => [],
     ai: { ask: async () => ({ summary: '行情说明', risk: '风险说明', missing: '' }) } });
   const result = await assistant.respond({ session, question: '结合 ETH 巨鲸分析，哪里进场？' });
   assert.match(result.facts[0], /Hyperliquid 样本.*\n钱包查询失败.*\nETHUSDT · 币安永续/);
@@ -170,9 +194,9 @@ test('QQ 固定分析与私聊助手使用同一排版，做空显示确认条�
   const fixed = await send('ETH 市场分析');
   const { facts, setup } = await query('ETH', '市场分析', { structured: true });
   assert.equal(fixed, formatAssistant({ facts: [facts], setups: [setup] }));
-  assert.match(fixed, /^🔴 ETHUSDT · 做空参考\n等待主动成交确认/);
-  assert.match(fixed, /✓ 标记价进入区间\n○ 5 分钟主动卖出占比 > 50%/);
-  assert.match(fixed, /失效　54\.5\n目标　40\.1/);
+  assert.match(fixed, /^🔴 ETHUSDT · 做空参考\n📍 等待主动成交确认/);
+  assert.match(fixed, /✅ 标记价进入区间\n○ 5 分钟主动卖出占比 > 50%/);
+  assert.match(fixed, /🛑 失效　54\.5\n🏁 目标　40\.1/);
   assert.equal(fixed.match(/标记价 50\.5 USDT/g).length, 1);
   const flat = await send('BTC 市场分析');
   assert.match(flat, /^⏸️ BTCUSDT · 观望/);

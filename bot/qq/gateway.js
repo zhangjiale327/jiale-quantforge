@@ -8,6 +8,7 @@ function connect({ appId, appSecret }, onEvent, onStatus, { request = fetch, Soc
   const controller = new AbortController();
   let cached, refreshing, socket, reconnect, heartbeat, deadline;
   let session, sequence = null, delay = 2000, stopped = false;
+  const seqs = new Map();
 
   async function api(path, body, auth, retry = true) {
     const headers = { 'Content-Type': 'application/json' };
@@ -45,8 +46,13 @@ function connect({ appId, appSecret }, onEvent, onStatus, { request = fetch, Soc
   async function reply(target, content) {
     if (!content || stopped) return;
     const { group, sender, id } = target;
+    const key = JSON.stringify([group || '', sender || '', id]);
+    const now = Date.now();
+    for (const [item, expiry] of seqs) if (expiry.until <= now) seqs.delete(item);
+    const seq = (seqs.get(key)?.seq || 0) + 1;
+    seqs.set(key, { seq, until: now + 180000 });
     const path = '/v2/' + (group ? 'groups/' : 'users/') + encodeURIComponent(group || sender) + '/messages';
-    await api(path, { content, msg_type: 0, msg_id: id, msg_seq: 1 }, await token());
+    await api(path, { content, msg_type: 0, msg_id: id, msg_seq: seq }, await token());
   }
 
   function closeSocket() {
@@ -132,6 +138,13 @@ function connect({ appId, appSecret }, onEvent, onStatus, { request = fetch, Soc
       { content, msg_type: 0 }, await token());
   }
 
+  async function sendUser(user, content) {
+    if (stopped || typeof user !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(user) ||
+        typeof content !== 'string' || !content) throw new Error('QQ 私聊推送不可用');
+    await api('/v2/users/' + encodeURIComponent(user) + '/messages',
+      { content, msg_type: 0 }, await token());
+  }
+
   open();
   function stop() {
     stopped = true;
@@ -140,6 +153,7 @@ function connect({ appId, appSecret }, onEvent, onStatus, { request = fetch, Soc
     closeSocket();
   }
   stop.sendGroup = sendGroup;
+  stop.sendUser = sendUser;
   return stop;
 }
 

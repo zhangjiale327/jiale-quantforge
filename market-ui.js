@@ -22,7 +22,7 @@
   const history = [];
   const base = () => pair.slice(0, -4);
   const names = {
-    price: '标记价', interest: '未平仓量', book: '订单簿', oi: '持仓历史',
+    price: '标记价', ticker: '24小时行情', interest: '未平仓量', book: '订单簿', oi: '持仓历史',
     global: '全体账户', accounts: '大户账户', positions: '大户持仓', flow: '主动买卖量'
   };
   function node(tag, parent, content, cls) {

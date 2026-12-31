@@ -2,11 +2,39 @@
 
 const { makePerpetualAccount } = require('../engine.js');
 const { estimatedNet, positionRisk, portfolioGuard } = require('./risk.js');
+const { levels } = require('./trade-notice.js');
 
 const strategy = 'ai_scalp';
 const profitTarget = 2;
 const maxExposure = 10;
 const maxQuoteAge = 90000;
+const maxCandidates = 8;
+const minQuoteVolume = 1000000;
+const keepDecisionMs = 30 * 60000;
+
+function heldSymbols(positions) {
+  return Object.keys(positions).filter(symbol => positions[symbol]?.account.units);
+}
+
+function pickUniverse(board, listed, held, settings, equity, cash) {
+  const allowed = new Set(listed);
+  const budget = Math.min(cash, equity * settings.exposure / 100);
+  return board.filter(row => allowed.has(row.symbol) && !held.has(row.symbol) &&
+      row.quoteVolume >= minQuoteVolume &&
+      budget / (1 + settings.fee / 10000) >= Math.max(row.rules.minNotional, row.rules.minQty * row.price))
+    .sort((a, b) => Math.abs(b.changePct) * Math.log10(b.quoteVolume + 10) -
+      Math.abs(a.changePct) * Math.log10(a.quoteVolume + 10))
+    .slice(0, maxCandidates)
+    .map(row => row.symbol);
+}
+
+function prunePositions(positions, keep, now) {
+  for (const [symbol, position] of Object.entries(positions)) {
+    if (keep.has(symbol) || position.account.units || position.realized) continue;
+    if (position.lastDecisionCandle && now - position.lastDecisionCandle <= keepDecisionMs) continue;
+    delete positions[symbol];
+  }
+}
 
 const initialPortfolio = capital => ({ cash: capital, equity: capital, reserved: 0, realized: 0, initialCapital: capital });
 const emptyAccount = () => ({ equity: 0, walletBalance: 0, units: 0, entryPrice: 0, liquidated: false });
@@ -30,14 +58,14 @@ function event(quote, type, message, extras = {}) {
   return { type, symbol: quote.symbol, time: quote.time, price: quote.price, changePct: quote.changePct, message, ...extras };
 }
 
-function tradeEvents(quote, account) {
+function tradeEvents(quote, account, extras = {}) {
   return account.trades.map(trade => {
     const opening = trade.action.startsWith('open_');
     const liquidation = trade.action.startsWith('liquidate_');
     const action = liquidation ? '模拟强平' : opening ? '模拟开仓' : '模拟平仓';
     const side = trade.action.endsWith('long') ? '多' : '空';
     return event(quote, liquidation ? 'liquidation' : 'fill',
-      `${action}（${side}） ${trade.units}，成交价 ${trade.price} USDT`, { trade });
+      `${action}（${side}） ${trade.units}，成交价 ${trade.price} USDT`, { trade, ...extras });
   });
 }
 
@@ -75,24 +103,41 @@ async function scanScalp(state, quoteFor, ask, now = Date.now, checks = {}) {
   const scanTime = now();
   if (state.risk?.halted && !state.risk.pending?.length) return { ...state, running: false };
   const guard = portfolioGuard(state, scanTime);
-  const symbols = state.risk?.halted ? state.risk.pending : settings.symbols;
   const positions = { ...state.positions };
   let cash = state.portfolio.cash;
   const errors = {};
   const events = [];
   const candidates = [];
+  const held = new Set(heldSymbols(positions));
+  let symbols = state.risk?.halted ? state.risk.pending : settings.symbols;
+  if (!state.risk?.halted && settings.universe === 'all' &&
+      typeof quoteFor.list === 'function' && typeof quoteFor.board === 'function') {
+    try {
+      const [listed, board] = await Promise.all([quoteFor.list(), quoteFor.board()]);
+      symbols = [...new Set([...held, ...pickUniverse(board, listed, held, settings, state.portfolio.equity, cash)])];
+    } catch (error) {
+      return guard.finish({ ...state, errors: { 行情: error.message } }, events);
+    }
+  }
   const quotes = await Promise.allSettled(symbols.map(symbol => quoteFor(symbol, positions[symbol], { intraday: true })));
   const quoteMap = new Map();
 
   function settle(position, quote, account, forced, halt = false) {
+    const opened = position.account.units;
+    const entryPrice = position.account.entryPrice;
+    const allocation = position.allocation;
     if (position.account.units && (forced || estimatedNet(position, quote, settings) >= profitTarget)) {
       position.account = account.observe({ ...quote, funding: [] }, 0);
     }
     position.funding += account.stats().funding;
     position.fees += account.trades.reduce((sum, trade) => sum + trade.commission, 0);
-    events.push(...tradeEvents(quote, account));
+    const closed = opened && !position.account.units;
+    const gain = closed ? position.account.walletBalance - allocation : null;
+    events.push(...tradeEvents(quote, account, closed ? {
+      reason: position.account.liquidated ? '模拟强平' : forced?.message || `止盈完成，净盈利 ${gain.toFixed(2)} USDT`,
+      entryPrice, allocation, pnl: gain
+    } : opened ? { reason: position.reason, allocation, ...levels(position, quote, settings) } : {}));
     if (position.account.units) return;
-    const gain = position.account.walletBalance - position.allocation;
     cash += position.account.walletBalance;
     position.realized += gain;
     position.signal.target = 0;
@@ -154,8 +199,8 @@ async function scanScalp(state, quoteFor, ask, now = Date.now, checks = {}) {
 
   const portfolio = () => totals(cash, positions, settings.capital);
   let halt = guard.check(portfolio().equity);
-  const blocked = !halt && candidates.length && settings.symbols.some(symbol => positions[symbol]?.account.units &&
-      (errors[symbol] || Math.abs(now() - positions[symbol].time) > maxQuoteAge));
+  const blocked = !halt && candidates.length && heldSymbols(positions).some(symbol =>
+      errors[symbol] || Math.abs(now() - positions[symbol].time) > maxQuoteAge);
   if (blocked) {
     for (const { symbol } of candidates) checks[symbol] = { code: 'unpriced', reason: '已有持仓缺少有效报价' };
   }
@@ -204,6 +249,10 @@ async function scanScalp(state, quoteFor, ask, now = Date.now, checks = {}) {
       position.signal.target = Math.sign(snapshot.units);
       position.openedAt = quote.time;
       position.tradeStartEquity = budget;
+      events.push(...tradeEvents(quote, account, {
+        reason: position.reason, allocation: budget, ...levels(position, quote, settings)
+      }));
+      account.trades.length = 0;
       settle(position, quote, account, positionRisk(position, quote, settings));
       halt = guard.check(portfolio().equity);
       if (halt) break;
@@ -220,7 +269,8 @@ async function scanScalp(state, quoteFor, ask, now = Date.now, checks = {}) {
       settle(position, quote, account, halt, true);
     }
   }
+  prunePositions(positions, new Set(symbols), scanTime);
   return guard.finish({ ...state, portfolio: portfolio(), positions, errors }, events);
 }
 
-module.exports = { strategy, profitTarget, maxExposure, initialPortfolio, estimatedNet, scanScalp, parseDecisions };
+module.exports = { strategy, profitTarget, maxExposure, initialPortfolio, estimatedNet, scanScalp, parseDecisions, pickUniverse };
