@@ -105,7 +105,7 @@ test('避免把杠杆、仓位比例、时间和多组数字当作唯一报价�
   assert.match(await ask('要不要平50%'), /先兑现一部分/);
   assert.match(await ask('现在呢'), /判断未变/);
   assert.equal(await ask('BTC 挂单'), undefined);
-  assert.equal(await ask('ETH 止盈0.1行吗'), undefined);
+  assert.match(await ask('ETH 止盈0.1行吗'), /合约与已核对的仓位不一致/);
   for (const q of ['暂停模拟盘', '确认 11111111', '回测 ETH', '清空对话', '策略', '持仓']) assert.equal(followUp(q), false);
 });
 
@@ -159,4 +159,94 @@ test('强平告警优于目标收益，不能等到目标再处理', async () =>
   const answer = await ask('止盈挂0.12全平');
   assert.match(answer, /强平价不超过 3%.*[\s\S]*别等目标价/);
   assert.doesNotMatch(answer, /可先兑现|分批退出/);
+});
+
+const plan = '我想把止盈设置在0.12然后全部平仓可以吗';
+function conversation() {
+  let clock = time, id = 0;
+  const calls = [];
+  const commands = createCommands({ group: 'g', owner: 'owner', appId: 'bot' }, assert.fail, {
+    thinkMs: 0, now: () => clock,
+    ask: async () => { calls.push('chat'); return '做多参考'; },
+    robot: async () => calls.push('robot'),
+    positionOptions: {
+      read: async () => Buffer.alloc(0), identify: async () => short,
+      analyze: async data => {
+        calls.push(data.symbol);
+        return { ...quote(data), time: clock, expiresAt: clock + 90000 };
+      }
+    }
+  });
+  async function send(text, { sender = 'a', dm = false, ...fields } = {}) {
+    let reply;
+    const type = dm ? 'C2C_MESSAGE_CREATE' : 'GROUP_AT_MESSAGE_CREATE';
+    await commands.receive(type, { id: String(++id), timestamp: new Date(clock).toISOString(), group_openid: dm ? undefined : 'g',
+      author: dm ? { user_openid: 'owner' } : { member_openid: sender }, content: '<@bot>' + text, ...fields },
+    (_, value) => { reply = value; });
+    return reply;
+  }
+  return { send, calls, advance: ms => { clock += ms; }, stop: commands.stop };
+}
+
+test('重启或超时后，带前缀的止盈全平不会转到开仓推荐，补图确认后继续原问题', async () => {
+  const { send, calls, advance, stop } = conversation();
+  for (let i = 0; i < 2; i++) {
+    assert.match(await send(plan), /0\.12 止盈并全部平仓[\s\S]*没有可用[\s\S]*2 分钟/);
+    assert.match(await send('分析仓位', { attachments: [{ content_type: 'image/png' }] }), /待评估「0\.12 止盈并全部平仓」/);
+    assert.match(await send('确认分析'), /ABCUSDT 空单[\s\S]*0\.12 全平[\s\S]*支撑 0\.122[\s\S]*未下单/);
+    advance(600001);
+  }
+  assert.deepEqual(calls, ['ABCUSDT', 'ABCUSDT']);
+  stop();
+});
+
+test('引用回复只使用同群本人的仓位，待评估目标不会串到同群其他人或私聊', async () => {
+  const { send, calls, stop } = conversation();
+  const quoteEvent = { message_reference: { message_id: 'quoted' }, message_type: 104 };
+  await send(plan);
+  for (const opts of [{ sender: 'b' }, { dm: true }]) {
+    assert.doesNotMatch(await send('仓位 ABC 空 0.15', opts), /待评估/);
+    assert.match(await send('确认分析', opts), /支撑 \/ 阻力/);
+  }
+  assert.match(await send('仓位 ABC 空 0.15 20x 强平 0.3'), /0\.12 止盈/);
+  assert.match(await send('确认分析'), /0\.12 全平/);
+  assert.match(await send(plan, quoteEvent), /0\.12 全平/);
+  assert.match(await send(plan, { ...quoteEvent, sender: 'c' }), /没有可用/);
+  assert.equal(await send('暂停模拟盘', quoteEvent), undefined);
+  assert.deepEqual(calls, Array(4).fill('ABCUSDT'));
+  stop();
+});
+
+test('待评估目标受时效、取消及合约约束，确认前可补目标，也可随仓位一次填写', async () => {
+  const { send, calls, advance, stop } = conversation();
+  await send(plan);
+  advance(120001);
+  assert.doesNotMatch(await send('仓位 ABC 空 0.15'), /待评估/);
+  assert.match(await send(plan), /待评估.*确认分析/);
+  assert.match(await send('确认分析'), /0\.12 全平/);
+  assert.match(await send('我想把 ETH 止盈设在 0.12 全平'), /不一致/);
+  await send('取消');
+  await send('ETH 止盈0.12全平');
+  assert.match(await send('仓位 ABC 空 0.15'), /其他合约，已清除/);
+  await send('取消');
+  await send(plan);
+  await send('取消');
+  assert.doesNotMatch(await send('仓位 ABC 空 0.15'), /待评估/);
+  assert.match(await send('仓位 ABC 空 0.15 20x 强平 0.3 止盈 0.12 全平'), /待评估.*0\.12/);
+  assert.match(await send('确认分析'), /0\.12 全平/);
+  assert.deepEqual(calls, ['ABCUSDT', 'ABCUSDT']);
+  stop();
+});
+
+test('带图提问在群内仍需确认，普通行情和概念问题没有被仓位逻辑拦截', async () => {
+  const { send, calls, stop } = conversation();
+  assert.match(await send(plan, { attachments: [{ content_type: 'image/png' }] }), /待评估.*0\.12[\s\S]*确认分析/);
+  assert.deepEqual(calls, []);
+  assert.match(await send('确认分析'), /0\.12 全平/);
+  await send('取消');
+  for (const q of ['分析 BTC', '什么是止盈平仓', 'BTC 未平仓量', '模拟盘什么时候平仓', '给我 BTC 入场和止盈止损价位']) {
+    assert.equal(await send(q), '做多参考', q);
+  }
+  assert.deepEqual(calls, ['ABCUSDT', ...Array(5).fill('chat')]);
+  stop();
 });

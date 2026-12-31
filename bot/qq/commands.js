@@ -2,6 +2,7 @@
 
 const { randomInt, createHmac } = require('node:crypto');
 const { createPositionReview, imageRequest } = require('./position');
+const { needsPosition } = require('./position-question');
 const { createLocalQuery } = require('./market');
 const { formatAssistant, formatPaper, help } = require('./format');
 const { resumeBlock } = require('../risk');
@@ -150,7 +151,8 @@ function createCommands(binding, save, {
       if (!allowed) return;
     } else {
       if (passive || typeof data.content !== 'string') return;
-      if ((data.message_type ?? 0) !== 0 && !imageRequest(data.content)) return;
+      const quotedExit = data.message_reference?.message_id && needsPosition(normalizeCommand(data.content));
+      if ((data.message_type ?? 0) !== 0 && !imageRequest(data.content) && !quotedExit) return;
     }
     const command = hasFiles ? '' : normalizeCommand(data.content);
     const pair = !group && !binding.owner && current(pairing) && command === '绑定 ' + pairing.code;
@@ -179,7 +181,7 @@ function createCommands(binding, save, {
     let text;
     try {
       if (hasFiles) {
-        text = await holdings.image(data.attachments, group, sender, data.content);
+        text = await holdings.image(data.attachments, group, sender, normalizeCommand(data.content));
       } else if (pair) {
         update({ owner: sender });
         text = '✅ 已绑定本人。发送「状态」查看模拟盘。';

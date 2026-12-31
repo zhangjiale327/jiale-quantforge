@@ -1,8 +1,8 @@
 'use strict';
 
 const { recognize, readImage, maxBytes } = require('../position-image');
-const { impact, correction } = require('./position-impact');
-const { followUp, interpret } = require('./position-question');
+const { impact, correction, price } = require('./position-impact');
+const { followUp, interpret, needsPosition, mentionedSymbol, targetRequest } = require('./position-question');
 const { answer } = require('./position-answer');
 const { position, review, chartSummary } = require('../position-review');
 
@@ -31,6 +31,11 @@ const groupGuide = '群里请把单仓截图、@机器人 和「分析仓位」�
 const isImage = item => /^image\/(?:png|jpe?g)(?:;|$)/i.test(item?.content_type || '');
 const ttl = 120000;
 const followTime = 10 * 60000;
+function targetLabel(q) {
+  const kind = { profit: '止盈', stop: '止损', scenario: '平仓' }[q.intent];
+  return price(q.level) + ' ' + (q.full ? (q.intent === 'scenario' ? '全部平仓' : kind + '并全部平仓') : kind);
+}
+
 const labels = { symbol: '合约', side: '多空方向', entry: '开仓均价', leverage: '杠杆', liquidation: '强平价' };
 
 // The console owns the model and its shared quota. Group images always stay on local OCR.
@@ -71,32 +76,49 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     timer.unref();
     sessions.set(key, { ...value, until, timer });
   }
+  function waiting(item) {
+    return item?.target?.until > now() ? item.target : undefined;
+  }
+  function newTarget(text) {
+    const query = targetRequest(text);
+    if (query) return { ...query, until: now() + ttl };
+  }
   function remember(group, sender, data) {
     const key = keyFor(group, sender);
     const items = data.attachments;
     if (!items.some(isImage)) return;
-    if (sessions.get(key)?.sentAt > Date.parse(data.timestamp)) return;
+    const previous = sessions.get(key);
+    if (previous?.sentAt > Date.parse(data.timestamp)) return;
+    const target = !previous?.data && !previous?.partial ? waiting(previous) : undefined;
     remove(key);
     if (items.length !== 1 || !isImage(items[0])) return;
     const { url, size, content_type } = items[0];
-    store(key, { sentAt: Date.parse(data.timestamp), attachment: { url, size, content_type }, id: data.id }, Date.parse(data.timestamp) + ttl);
+    store(key, { target, sentAt: Date.parse(data.timestamp), attachment: { url, size, content_type }, id: data.id }, Date.parse(data.timestamp) + ttl);
   }
-  function preview(data, key, group) {
+  function preview(data, key, group, target) {
     const { symbol, side, entry, leverage, liquidation } = data;
     const direction = { long: '多仓', short: '空仓' }[side];
     const lines = ['🔎 核对仓位 · USDT 永续',
       '🪙 ' + [symbol || '合约待填', direction || '方向待填', leverage ? leverage + '×' : '杠杆未知'].join(' · '),
       '📥 开仓均价 ' + (entry || '待填'),
       '💥 强平价 ' + (liquidation || '未知')];
+    if (target?.symbol && symbol && target.symbol !== symbol) {
+      lines.push('上次目标对应其他合约，已清除。');
+      target = undefined;
+    }
+    if (target && target.until > now()) {
+      target = { ...target, symbol: symbol || target.symbol, until: now() + ttl };
+      lines.push('🎯 待评估「' + targetLabel(target) + '」，仅分析，不挂单。');
+    } else target = undefined;
     const missing = [...new Set([...['symbol', 'side', 'entry'].filter(k => !data[k]), ...(data.conflicts || [])])];
     if (data.sideInferred) lines.push('⚠️ 方向由图中标记价、强平价和盈亏交叉推算，请重点核对多空。');
     if (missing.length) {
-      store(key, { partial: data });
+      store(key, { partial: data, target });
       const help = { symbol: '合约 ETH', side: '空单', entry: '开仓价 3500', liquidation: '强平价 3800', leverage: '20倍' };
       lines.push((data.conflicts?.length ? '识别有冲突，请核对' : '缺少') + missing.map(k => labels[k]).join('、') +
         '。只需' + (group ? ' @我' : '') + '回复缺失项，例如「' + help[missing[0]] + '」。');
     } else {
-      store(key, { data: position(data), snapshot: data.snapshot });
+      store(key, { data: position(data), snapshot: data.snapshot, target });
       lines.push(group ? '请核对。2 分钟内 @我「确认分析」会在本群公开结果，@我「取消」可清除。' :
         '无误请在 2 分钟内回复「确认分析」或「对的」。有误只需更正一项。');
     }
@@ -105,7 +127,7 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
   async function assess(key, item, question, focused = false) {
     const { data, snapshot } = item;
     try {
-      const q = focused ? await interpret(question, item.last, classify) : null;
+      const q = focused ? await interpret(question, item.last, classify) : waiting(item);
       if (q?.intent === 'clarify') return '请说明想看平仓、止盈、止损还是盈亏。评估价位时一次写一个具体价格，请勿使用百分比、倍数或仓位比例代替价格。';
       const result = await analyze(data);
       if (result.expiresAt && result.expiresAt <= now()) throw new Error('行情已过期。');
@@ -126,6 +148,8 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
   }
   async function image(items, group, sender, caption = '') {
     const key = keyFor(group, sender);
+    const previous = sessions.get(key);
+    const target = newTarget(caption) || (!previous?.data && !previous?.partial ? waiting(previous) : undefined);
     remove(key);
     if (items.length !== 1 || !isImage(items[0])) return group ? groupGuide : guide;
     let bytes;
@@ -134,13 +158,13 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     try {
       const data = await identify(bytes, group);
       if (data.error) return data.error;
-      const check = preview(data, key, group);
+      const check = preview(data, key, group, target);
       const item = sessions.get(key);
       if (item?.data) {
         // Only private, corroborated cards qualify. Never treat an attachment caption as a command.
         if (!group && ((data.vision && !data.sideInferred) || data.snapshot)) {
           const question = String(caption || '').slice(0, 300);
-          const report = await assess(key, item, question, !imageRequest(question) && followUp(question));
+          const report = await assess(key, item, question, !target && !imageRequest(question) && followUp(question));
           const warning = data.sideInferred ? '方向由图中价格和盈亏推算，请重点核对多空。' : '请核对方向和价格。';
           return (data.visionSkipped ? '🔎 本机识别，模型未复核。' : '🔎 识图初步分析。') + warning +
             '\n' + report + '\n可直接回复「开仓价 …」更正。';
@@ -160,33 +184,47 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     const item = sessions.get(key);
     const current = item && now() < item.until;
     if (item && !current) remove(key);
-    const needsPosition = /这(?:笔|单)|我的(?:仓位|空单|多单)|^反弹到|^(?:我应该|现在要不要)?(?:平仓|全平)|^止[盈损].*\d|^那?\d+(?:\.\d+)?\s*(?:全平|平仓|呢)/;
-    if (!current && needsPosition.test(text) && !/模拟盘|回测/.test(text) && !imageRequest(text)) {
-      return '没有可用的仓位快照。请重新发送单仓截图，我会按当前仓位重新分析。';
+    const targeted = needsPosition(text);
+    if (targeted && (!current || (!item.data && !item.partial)) && !imageRequest(text)) {
+      const target = newTarget(text);
+      if (current && item.attachment) {
+        item.target = target;
+        return '请 @我「分析上图」核对这笔仓位。' + (target ? '核对后会评估「' + targetLabel(target) + '」。' : '');
+      }
+      if (target) store(key, { target }, target.until);
+      else remove(key);
+      return [target ? '🎯 你想在 ' + targetLabel(target) + '。' : '',
+        '没有可用的仓位快照，需要合约、多空方向和开仓均价。请重新发送单仓截图，或发「仓位 币种 多或空 开仓均价」。',
+        target ? '2 分钟内补齐并回复「确认分析」，我会接着评估这个价位。' : '',
+        group ? '群里每条消息都要 @我，结果全群可见。' : ''].filter(Boolean).join('\n');
     }
     const confirm = /^(?:确认分析|对的|对|没错|正确|是的|确认无误|没问题|可以分析了)[。！!]*$/.test(text);
-    if (current && (item.data || item.partial) && !reference) {
+    // A quote never supplies a position. Only use the current sender's own session.
+    if (current && (item.data || item.partial) && (!reference || (targeted && !imageRequest(text)))) {
       const previous = item.data || item.partial;
-      const patch = correction(text, previous);
+      const patch = !reference && correction(text, previous);
       if (patch && !/^仓位\s/.test(text)) {
         const next = { ...previous, ...patch, conflicts: previous.conflicts?.filter(k => !(k in patch)) };
         if (patch.side) delete next.sideInferred;
         delete next.snapshot;
-        try { return preview(next, key, group); }
+        try { return preview(next, key, group, waiting(item)); }
         catch (error) { return error.message; }
       }
-      const otherSymbol = text.toUpperCase().match(/\b[A-Z]{2,28}\b/g)?.find(word => !['AI', 'USDT', 'MA', 'ROI', 'TP', 'SL', 'EMA'].includes(word));
-      const same = !otherSymbol || otherSymbol === previous.symbol || otherSymbol + 'USDT' === previous.symbol;
+      const symbol = mentionedSymbol(text);
+      const same = !symbol || !previous.symbol || symbol === previous.symbol;
+      if (!same && targeted) return '你问的合约与已核对的仓位不一致，请发送对应的单仓截图或手填仓位。';
       if (same && (imageRequest(text) || followUp(text) || confirm)) {
+        if (!item.reviewed && targeted) item.target = newTarget(text);
         if (item.partial) {
           if (confirm) return '没有待确认的完整仓位。请补充缺失信息。';
-          return preview(previous, key, group);
+          return preview(previous, key, group, waiting(item));
         }
         if (item.reviewed && confirm) return '已完成分析，没有待确认的操作。可问「现在呢」重新查行情，原确认已过期。';
-        if (item.reviewed || confirm || /分析|看看|还能拿|怎么办|怎么操作|反弹|跌到|涨到/.test(text)) {
+        if (item.reviewed || confirm || (!item.target && /分析|看看|还能拿|怎么办|怎么操作|反弹|跌到|涨到/.test(text))) {
           return assess(key, item, text, !confirm && followUp(text) && !imageRequest(text));
         }
-        return '请先核对这笔仓位。无误回复「对的」，或直接更正一项。';
+        return (waiting(item) ? '待评估「' + targetLabel(item.target) + '」。' : '') +
+          '请先核对这笔仓位。无误回复「确认分析」，或直接更正一项。';
       }
     }
     if (imageRequest(text)) {
@@ -198,11 +236,15 @@ function createPositionReview({ now, read = download, identify = identifyCard, a
     if (text === '确认分析') return '没有待确认的仓位或已过期。\n' + (group ? groupGuide : guide);
     if (!/^仓位(?:\s|$)/.test(text)) return;
     remove(key);
-    const fields = /^仓位\s+(\S+)\s+(多|空|多仓|空仓|long|short)\s+(\d+(?:\.\d+)?)(?:\s+(\d{1,3})[x×倍])?(?:\s+强平价?\s*(\d+(?:\.\d+)?))?$/i.exec(text);
+    const split = text.search(/[，,\s]+(?=止盈|止损)/);
+    const manual = split < 0 ? text : text.slice(0, split);
+    const target = split < 0 ? (!item?.data && !item?.partial ? waiting(item) : undefined) : newTarget(text.slice(split));
+    if (split >= 0 && !target) return '请一次填写一个明确的止盈或止损价。' + example;
+    const fields = /^仓位\s+(\S+)\s+(多|空|多仓|空仓|long|short)\s+(\d+(?:\.\d+)?)(?:\s+(\d{1,3})[x×倍])?(?:\s+强平价?\s*(\d+(?:\.\d+)?))?$/i.exec(manual);
     if (!fields) return group ? groupGuide + '\n' + example : guide;
     const [, symbol, side, entry, leverage, liquidation] = fields;
     const input = { symbol, side: /^(多|long)/i.test(side) ? 'long' : 'short', entry, leverage, liquidation };
-    try { return preview(position(input), key, group); }
+    try { return preview(position(input), key, group, target); }
     catch (error) { return error.message + '\n' + example; }
   }
   return { image, command, remember, clear };

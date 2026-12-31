@@ -54,9 +54,10 @@ function levelAnswer(data, r, question, units) {
     const breakout = long ? '突破' : '跌破';
     const opposed = ['考虑减仓', '优先评估退出'].includes(r.status);
     if (urgent(r) || r.status === '优先评估退出') lines.push(exitChoice(r));
-    else if (blocked || opposed) lines.push('等到 ' + label + '，目标偏进取。' +
-      (full ? '把全部仓位留到这里，若途中反转就无法按计划兑现。' : '可以把它作为分批退出的参考。'));
-    else lines.push('等到 ' + label + '，符合止盈方向。' + (full ? '全部成交后就不再参与后续行情。' : '能否成交仍取决于后续走势。'));
+    else if (blocked || opposed) lines.push(full
+      ? '等到 ' + label + '，目标偏进取。这个价可以作为分批止盈的参考，不建议把整笔仓位都留到这里。'
+      : price(level) + ' 符合止盈方向，目标偏进取，可以作为分批退出的参考。');
+    else lines.push('可以考虑在 ' + label + (full ? '，全部成交后就不再参与后续行情。' : ' 止盈，能否成交仍取决于后续走势。'));
     if (blocked) lines.push('要先' + breakout + '前 12 根 5 分钟 K 线的' + boundary + '。目标比这里' +
       (long ? '高 ' : '低 ') + percent(level / barrier - 1) + '，' +
       (cleared ? '上一根虽已破位，标记价已回到原来一侧。' : '最新收盘还没确认破位。'));
